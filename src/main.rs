@@ -517,8 +517,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
 }
 
 async fn run_daemon(session_bus: bool) -> Result<(), Box<dyn Error>> {
-    println!("[*] Starting postureflow-daemon (v1.0.1)...");
-    let service = PostureFlowService::new();
+    println!("[*] Starting postureflow-daemon (v{})...", env!("CARGO_PKG_VERSION"));
+    let service = PostureFlowService::new_with_polkit(!session_bus);
 
     let connection = if session_bus {
         println!("[*] Connecting to D-Bus Session Bus (Test mode)...");

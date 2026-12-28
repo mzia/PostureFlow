@@ -5,7 +5,7 @@ import PostureFlowShared
 struct PostureFlowCLI {
     static func printUsage() {
         print("""
-        PostureFlow for macOS (v1.0.0)
+        PostureFlow for macOS (v\(UpdateChecker.appVersion))
         Dynamic security posture and Apple Silicon power orchestrator.
 
         USAGE:

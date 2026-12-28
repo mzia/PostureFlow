@@ -23,11 +23,20 @@ log_warn()    { echo -e "${YELLOW}[!]${NC} $1"; }
 log_error()   { echo -e "${RED}[-]${NC} $1"; }
 log_title()   { echo -e "\n${BOLD}${CYAN}=== $1 ===${NC}"; }
 
-SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+SCRIPT_SOURCE="${BASH_SOURCE[0]}"
+if command -v readlink >/dev/null 2>&1; then
+    RESOLVED_SOURCE=$(readlink -f "$SCRIPT_SOURCE" 2>/dev/null || echo "$SCRIPT_SOURCE")
+else
+    RESOLVED_SOURCE="$SCRIPT_SOURCE"
+fi
+SCRIPT_DIR=$(cd "$(dirname "$RESOLVED_SOURCE")" && pwd)
 VERSION="1.0.1"
 STATE_FILE="/etc/postureflow-state"
 SYSCTL_CONF="/etc/sysctl.d/99-postureflow.conf"
 LIMITS_CONF="/etc/security/limits.d/99-postureflow.conf"
+LEGACY_STATE_FILE="/etc/popos-security-profile"
+LEGACY_SYSCTL_CONF="/etc/sysctl.d/99-popos-security.conf"
+LEGACY_LIMITS_CONF="/etc/security/limits.d/99-popos-security.conf"
 
 DEV_PORTS=(3000 5000 5173 8000 8080 8888 9000)
 
@@ -109,11 +118,19 @@ clean_ufw_custom_rules() {
 
 get_user_home() {
     local target_user="${SUDO_USER:-$USER}"
-    if [ -n "$target_user" ] && [ "$target_user" != "root" ]; then
-        eval echo "~$target_user"
-    else
-        echo "$HOME"
+    if [ -n "$target_user" ] && [ "$target_user" != "root" ] && [[ "$target_user" =~ ^[a-zA-Z0-9._-]+$ ]]; then
+        local resolved=""
+        if command -v getent >/dev/null 2>&1; then
+            resolved=$(getent passwd "$target_user" 2>/dev/null | cut -d: -f6 || true)
+        elif command -v dscl >/dev/null 2>&1; then
+            resolved=$(dscl . -read "/Users/$target_user" NFSHomeDirectory 2>/dev/null | awk '{print $2}' || true)
+        fi
+        if [ -n "$resolved" ]; then
+            echo "$resolved"
+            return 0
+        fi
     fi
+    echo "$HOME"
 }
 
 cloak_credentials() {
@@ -148,17 +165,17 @@ purge_ssh_agent() {
 
 lock_password_managers() {
     local target_user="${SUDO_USER:-$USER}"
-    local runner=""
-    if [ -n "$target_user" ] && [ "$target_user" != "root" ] && [ "$EUID" -eq 0 ]; then
-        runner="sudo -u $target_user"
+    local -a runner=()
+    if [ -n "$target_user" ] && [ "$target_user" != "root" ] && [ "$EUID" -eq 0 ] && [[ "$target_user" =~ ^[a-zA-Z0-9._-]+$ ]]; then
+        runner=(sudo -u "$target_user" --)
     fi
 
     if command -v op >/dev/null 2>&1; then
-        $runner op signout >/dev/null 2>&1 || true
+        "${runner[@]}" op signout >/dev/null 2>&1 || true
         log_info "1Password CLI signed out / locked."
     fi
     if command -v bw >/dev/null 2>&1; then
-        $runner bw lock >/dev/null 2>&1 || true
+        "${runner[@]}" bw lock >/dev/null 2>&1 || true
         log_info "Bitwarden CLI locked."
     fi
 }
@@ -181,14 +198,14 @@ show_cloak_status() {
     fi
 
     local target_user="${SUDO_USER:-$USER}"
-    local runner=""
-    if [ -n "$target_user" ] && [ "$target_user" != "root" ] && [ "$EUID" -eq 0 ]; then
-        runner="sudo -u $target_user"
+    local -a runner=()
+    if [ -n "$target_user" ] && [ "$target_user" != "root" ] && [ "$EUID" -eq 0 ] && [[ "$target_user" =~ ^[a-zA-Z0-9._-]+$ ]]; then
+        runner=(sudo -u "$target_user" --)
     fi
 
-    if $runner ssh-add -l >/dev/null 2>&1; then
+    if "${runner[@]}" ssh-add -l >/dev/null 2>&1; then
         local count
-        count=$($runner ssh-add -l 2>/dev/null | wc -l | tr -d ' ')
+        count=$("${runner[@]}" ssh-add -l 2>/dev/null | wc -l | tr -d ' ')
         echo -e "  • SSH Agent:       ${GREEN}${BOLD}🟢 Active ($count decrypted identities loaded)${NC}"
     else
         echo -e "  • SSH Agent:       ${RED}${BOLD}🔒 Purged / Inactive (0 keys in memory)${NC}"
@@ -518,9 +535,8 @@ apply_travel_profile() {
         lock_password_managers
     fi
 
-    if ! dpkg -l | grep -q "[ ]unattended-upgrades"; then
-        log_info "Installing unattended-upgrades for automatic CVE patching..."
-        apt-get update -qq && apt-get install -y -qq unattended-upgrades
+    if command -v dpkg-query >/dev/null 2>&1 && ! dpkg-query -W -f='${Status}' unattended-upgrades 2>/dev/null | grep -q "install ok installed"; then
+        log_warn "unattended-upgrades is not installed. Skipping network apt-get during lockdown; install manually when on a trusted network: sudo apt install unattended-upgrades"
     fi
 
     log_info "Applying hardened kernel sysctl rules..."
