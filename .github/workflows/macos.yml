@@ -18,7 +18,7 @@ permissions:
 jobs:
   test-macos:
     name: Build & Test on macOS
-    runs-on: macos-15
+    runs-on: macos-latest
 
     steps:
       - name: Checkout repository
