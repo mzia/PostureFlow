@@ -103,11 +103,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
     // Request well-known session bus name
     let _ = session_conn.request_name("io.github.mzia.PostureFlow.Applet").await;
 
-    // Automatically reap child processes to prevent defunct zombies
-    #[cfg(unix)]
-    unsafe {
-        libc::signal(libc::SIGCHLD, libc::SIG_IGN);
-    }
+    // Note: Do NOT set SIGCHLD to SIG_IGN; doing so causes std::process::Command::output()
+    // and child.wait() across the applet to fail with ECHILD. Spawned GUI children are
+    // reaped explicitly via spawn_blocking(move || child.wait()).
     let mut last_gui_spawn = std::time::Instant::now() - std::time::Duration::from_secs(10);
 
     // Register with StatusNotifierWatcher

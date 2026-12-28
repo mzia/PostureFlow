@@ -147,7 +147,21 @@ pub fn user_triggers_config_path() -> PathBuf {
     }
 }
 
+/// Validates all sysctl and CPU EPP overrides in a `TriggersConfig`.
+pub fn validate_triggers_config(config: &TriggersConfig) -> Result<(), String> {
+    for rule in &config.rules {
+        if let Some(ref epp) = rule.boost_cpu_epp {
+            crate::config::validator::validate_cpu_epp(epp)?;
+        }
+        for (k, v) in &rule.boost_sysctl {
+            crate::config::validator::validate_sysctl_entry(k, v)?;
+        }
+    }
+    Ok(())
+}
+
 pub fn save_triggers_config(config: &TriggersConfig) -> Result<PathBuf, String> {
+    validate_triggers_config(config)?;
     let serialized = toml::to_string_pretty(config)
         .map_err(|e| format!("Failed to serialize triggers config: {}", e))?;
 
@@ -329,10 +343,12 @@ pub fn read_sysctl_value(key: &str) -> Option<String> {
 }
 
 pub fn apply_sysctl_override(key: &str, val: &str) -> Result<(), String> {
+    let clean_val = crate::config::validator::validate_sysctl_entry(key, val)?;
+    let clean_key = key.trim();
     let output = Command::new("sysctl")
-        .args(["-w", &format!("{}={}", key, val)])
+        .args(["-w", &format!("{}={}", clean_key, clean_val)])
         .output()
-        .map_err(|e| format!("Failed to apply sysctl {}={}: {}", key, val, e))?;
+        .map_err(|e| format!("Failed to apply sysctl {}={}: {}", clean_key, clean_val, e))?;
 
     if output.status.success() {
         Ok(())

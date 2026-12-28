@@ -46,50 +46,148 @@ struct RawPulsarConfig {
     profile: Option<String>,
 }
 
-/// Resolves user configuration path for PulsarKey (~/.config/pulsarkey/config.json)
-pub fn get_pulsarkey_config_path() -> PathBuf {
-    let home = std::env::var("HOME")
-        .or_else(|_| std::env::var("SUDO_USER").map(|u| format!("/home/{}", u)))
-        .unwrap_or_else(|_| "/root".to_string());
-    PathBuf::from(home).join(".config/pulsarkey/config.json")
-}
-
-/// Check if a process containing target name is running
-fn is_process_running(proc_name: &str) -> bool {
+/// Safely resolves the invoking user's home directory, prioritizing `SUDO_USER` when running as root.
+fn resolve_target_user_home() -> PathBuf {
     #[cfg(unix)]
-    {
-        // 1. Check Linux /proc directly
-        let proc_path = Path::new("/proc");
-        if proc_path.exists() {
-            if let Ok(entries) = fs::read_dir(proc_path) {
-                for entry in entries.flatten() {
-                    let path = entry.path();
-                    if path.is_dir() {
-                        let comm_file = path.join("comm");
-                        if let Ok(comm) = fs::read_to_string(&comm_file) {
-                            if comm.trim().contains(proc_name) {
-                                return true;
-                            }
-                        }
-                        let cmd_file = path.join("cmdline");
-                        if let Ok(cmd) = fs::read_to_string(&cmd_file) {
-                            if cmd.contains(proc_name) {
-                                return true;
+    let is_root = unsafe { libc::geteuid() == 0 };
+    #[cfg(not(unix))]
+    let is_root = false;
+
+    if is_root {
+        if let Ok(sudo_user) = std::env::var("SUDO_USER") {
+            if !sudo_user.is_empty()
+                && sudo_user != "root"
+                && crate::inspector::updater::is_valid_username(&sudo_user)
+            {
+                #[cfg(target_os = "linux")]
+                if let Ok(out) = Command::new("getent").args(["passwd", &sudo_user]).output() {
+                    if out.status.success() {
+                        let line = String::from_utf8_lossy(&out.stdout);
+                        if let Some(home) = line.trim().split(':').nth(5) {
+                            if !home.is_empty() {
+                                return PathBuf::from(home);
                             }
                         }
                     }
                 }
-            }
-        }
 
-        // 2. Fallback to pgrep -f
-        if let Ok(output) = Command::new("pgrep").arg("-f").arg(proc_name).output() {
-            if output.status.success() && !output.stdout.is_empty() {
-                return true;
+                #[cfg(target_os = "macos")]
+                if let Ok(out) = Command::new("dscl")
+                    .args([".", "-read", &format!("/Users/{}", sudo_user), "NFSHomeDirectory"])
+                    .output()
+                {
+                    if out.status.success() {
+                        let text = String::from_utf8_lossy(&out.stdout);
+                        if let Some(home) = text.split_whitespace().nth(1) {
+                            if !home.is_empty() {
+                                return PathBuf::from(home);
+                            }
+                        }
+                    }
+                }
+
+                for base in ["/home", "/Users"] {
+                    let candidate = Path::new(base).join(&sudo_user);
+                    if candidate.is_dir() {
+                        return candidate;
+                    }
+                }
             }
         }
     }
-    false
+
+    if let Ok(home) = std::env::var("HOME") {
+        if !home.is_empty() {
+            return PathBuf::from(home);
+        }
+    }
+
+    PathBuf::from("/root")
+}
+
+/// Resolves user configuration path for PulsarKey (~/.config/pulsarkey/config.json)
+pub fn get_pulsarkey_config_path() -> PathBuf {
+    resolve_target_user_home().join(".config/pulsarkey/config.json")
+}
+
+/// Matches a raw `/proc/<pid>/cmdline` buffer (NUL-separated argv) against target patterns.
+pub fn cmdline_matches_target(raw_cmdline: &[u8], pattern: &str) -> bool {
+    let normalized = String::from_utf8_lossy(raw_cmdline).replace('\0', " ");
+    normalized.contains(pattern)
+}
+
+/// Detects whether PulsarKey sentinel and applet processes are running in a single `/proc` pass.
+fn detect_pulsarkey_processes() -> (bool, bool) {
+    let mut sentinel_running = false;
+    let mut applet_running = false;
+
+    #[cfg(unix)]
+    {
+        let proc_path = Path::new("/proc");
+        if proc_path.is_dir() {
+            if let Ok(entries) = fs::read_dir(proc_path) {
+                for entry in entries.flatten() {
+                    let fname = entry.file_name();
+                    let Some(name_str) = fname.to_str() else {
+                        continue;
+                    };
+                    // Only inspect numeric PID directories
+                    if !name_str.bytes().all(|b| b.is_ascii_digit()) {
+                        continue;
+                    }
+
+                    let path = entry.path();
+                    if let Ok(comm) = fs::read_to_string(path.join("comm")) {
+                        let c = comm.trim();
+                        if c.contains("pulsarkey-sentinel") {
+                            sentinel_running = true;
+                        }
+                        if c.contains("pulsarkey-applet") {
+                            applet_running = true;
+                        }
+                    }
+
+                    if (!sentinel_running || !applet_running)
+                        && path.join("cmdline").is_file()
+                    {
+                        if let Ok(raw_cmd) = fs::read(path.join("cmdline")) {
+                            if !sentinel_running
+                                && (cmdline_matches_target(&raw_cmd, "pulsarkey-sentinel")
+                                    || cmdline_matches_target(&raw_cmd, "pulsarkey sentinel"))
+                            {
+                                sentinel_running = true;
+                            }
+                            if !applet_running
+                                && (cmdline_matches_target(&raw_cmd, "pulsarkey-applet")
+                                    || cmdline_matches_target(&raw_cmd, "pulsarkey applet"))
+                            {
+                                applet_running = true;
+                            }
+                        }
+                    }
+
+                    if sentinel_running && applet_running {
+                        break;
+                    }
+                }
+            }
+            return (sentinel_running, applet_running);
+        }
+
+        // Non-procfs Unix (e.g. macOS): fallback to pgrep
+        let check_pgrep = |pat: &str| {
+            Command::new("pgrep")
+                .arg("-f")
+                .arg(pat)
+                .output()
+                .map(|o| o.status.success() && !o.stdout.is_empty())
+                .unwrap_or(false)
+        };
+        sentinel_running = check_pgrep("pulsarkey-sentinel") || check_pgrep("pulsarkey sentinel");
+        applet_running = check_pgrep("pulsarkey-applet") || check_pgrep("pulsarkey applet");
+    }
+
+    (sentinel_running, applet_running)
 }
 
 /// Check if a PAM configuration file enforces pam_u2f.so
@@ -113,12 +211,17 @@ pub fn parse_u2f_mapping_content(content: &str) -> (usize, bool) {
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
-        if trimmed.contains("+verification") {
-            has_uv = true;
-        }
         // Each entry is user:token1:token2...
-        let parts: Vec<&str> = trimmed.split(':').skip(1).collect();
-        count += parts.len();
+        for token_seg in trimmed.split(':').skip(1) {
+            let seg = token_seg.trim();
+            if seg.is_empty() {
+                continue;
+            }
+            count += 1;
+            if seg.contains("+verification") {
+                has_uv = true;
+            }
+        }
     }
     (count, has_uv)
 }
@@ -136,10 +239,7 @@ fn check_enrolled_tokens() -> (usize, bool) {
 /// Inspect user's ~/.ssh directory for FIDO2 hardware-backed resident and non-resident keys (_sk)
 fn check_fido2_ssh_keys() -> Vec<String> {
     let mut found = Vec::new();
-    let home = std::env::var("HOME")
-        .or_else(|_| std::env::var("SUDO_USER").map(|u| format!("/home/{}", u)))
-        .unwrap_or_else(|_| "/root".to_string());
-    let ssh_dir = PathBuf::from(home).join(".ssh");
+    let ssh_dir = resolve_target_user_home().join(".ssh");
     if let Ok(entries) = fs::read_dir(ssh_dir) {
         for entry in entries.flatten() {
             let fname = entry.file_name().to_string_lossy().to_string();
@@ -169,9 +269,8 @@ pub fn detect_pulsarkey() -> PulsarKeyStatus {
         }
     }
 
-    // Process checks
-    let sentinel_running = is_process_running("pulsarkey-sentinel") || is_process_running("pulsarkey sentinel");
-    let applet_running = is_process_running("pulsarkey-applet") || is_process_running("pulsarkey applet");
+    // Single-pass process check
+    let (sentinel_running, applet_running) = detect_pulsarkey_processes();
 
     // PAM checks
     #[cfg(target_os = "macos")]
@@ -267,6 +366,21 @@ mod tests {
         let (count, has_uv) = parse_u2f_mapping_content(mapping);
         assert_eq!(count, 2);
         assert!(has_uv);
+    }
+
+    #[test]
+    fn test_parse_u2f_ignores_empty_segments() {
+        let mapping = "mzia:\nuser2::token_handle_1,pk1:\n";
+        let (count, has_uv) = parse_u2f_mapping_content(mapping);
+        assert_eq!(count, 1);
+        assert!(!has_uv);
+    }
+
+    #[test]
+    fn test_cmdline_nul_delimiter_matching() {
+        let raw = b"/usr/bin/pulsarkey\0sentinel\0--daemon\0";
+        assert!(cmdline_matches_target(raw, "pulsarkey sentinel"));
+        assert!(!cmdline_matches_target(raw, "pulsarkey applet"));
     }
 
     #[test]

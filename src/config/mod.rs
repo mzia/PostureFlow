@@ -18,9 +18,18 @@ pub fn user_profiles_dir() -> PathBuf {
         return PathBuf::from(path);
     }
     if let Ok(config_home) = std::env::var("XDG_CONFIG_HOME") {
-        PathBuf::from(config_home).join("postureflow/profiles.d")
-    } else if let Ok(home) = std::env::var("HOME") {
-        PathBuf::from(home).join(".config/postureflow/profiles.d")
+        if !config_home.trim().is_empty() {
+            return PathBuf::from(config_home).join("postureflow/profiles.d");
+        }
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        if !home.trim().is_empty() {
+            return PathBuf::from(home).join(".config/postureflow/profiles.d");
+        }
+    }
+    // Never fall back to world-writable /tmp when running as privileged daemon
+    if crate::system::is_privileged() {
+        PathBuf::from(SYSTEM_PROFILES_DIR)
     } else {
         PathBuf::from("/tmp/postureflow/profiles.d")
     }
@@ -360,11 +369,15 @@ pub fn find_profile(id: &str) -> Option<ProfileConfig> {
         .find(|p| p.profile.id.to_lowercase() == normalized)
 }
 
+const RESERVED_BUILTIN_IDS: &[&str] = &["home", "work", "dev", "travel", "secure", "default"];
+
 pub fn save_custom_profile(config: ProfileConfig, is_system: bool) -> Result<PathBuf, String> {
     let report = validate_and_sanitize(config)?;
     let sanitized = report.sanitized_config;
 
-    if sanitized.profile.is_builtin {
+    if sanitized.profile.is_builtin
+        || RESERVED_BUILTIN_IDS.contains(&sanitized.profile.id.as_str())
+    {
         return Err("Built-in profiles cannot be overwritten.".to_string());
     }
 
@@ -378,6 +391,10 @@ pub fn save_custom_profile(config: ProfileConfig, is_system: bool) -> Result<Pat
         .map_err(|e| format!("Failed to create directory {}: {}", target_dir.display(), e))?;
 
     let file_path = target_dir.join(format!("{}.toml", sanitized.profile.id));
+    if file_path.parent() != Some(target_dir.as_path()) {
+        return Err("Resolved profile path escapes target directory.".to_string());
+    }
+
     let toml_str = sanitized
         .to_toml()
         .map_err(|e| format!("Failed to serialize TOML: {}", e))?;
@@ -389,32 +406,51 @@ pub fn save_custom_profile(config: ProfileConfig, is_system: bool) -> Result<Pat
 }
 
 pub fn delete_custom_profile(id: &str) -> Result<(), String> {
-    let normalized = id.trim().to_lowercase();
-    if ["home", "work", "dev", "travel", "secure"].contains(&normalized.as_str()) {
+    // Strictly validate profile ID before constructing filesystem paths (CWE-22)
+    let normalized = validator::validate_profile_id(id)?;
+    if RESERVED_BUILTIN_IDS.contains(&normalized.as_str()) {
         return Err("Cannot delete built-in system profile.".to_string());
     }
 
+    let filename = format!("{}.toml", normalized);
     let mut deleted = false;
 
     // Check system dir
-    let sys_path = Path::new(SYSTEM_PROFILES_DIR).join(format!("{}.toml", normalized));
-    if sys_path.exists() {
+    let sys_base = Path::new(SYSTEM_PROFILES_DIR);
+    let sys_path = sys_base.join(&filename);
+    if sys_path.parent() == Some(sys_base) && sys_path.is_file() {
         fs::remove_file(&sys_path)
             .map_err(|e| format!("Failed to delete {}: {}", sys_path.display(), e))?;
         deleted = true;
     }
 
     // Check user dir
-    let user_path = user_profiles_dir().join(format!("{}.toml", normalized));
-    if user_path.exists() {
-        fs::remove_file(&user_path)
-            .map_err(|e| format!("Failed to delete {}: {}", user_path.display(), e))?;
-        deleted = true;
+    let user_base = user_profiles_dir();
+    if user_base != sys_base {
+        let user_path = user_base.join(&filename);
+        if user_path.parent() == Some(user_base.as_path()) && user_path.is_file() {
+            fs::remove_file(&user_path)
+                .map_err(|e| format!("Failed to delete {}: {}", user_path.display(), e))?;
+            deleted = true;
+        }
     }
 
     if deleted {
         Ok(())
     } else {
         Err(format!("Custom profile '{}' not found.", normalized))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_delete_custom_profile_rejects_path_traversal() {
+        assert!(delete_custom_profile("../../etc/passwd").is_err());
+        assert!(delete_custom_profile("/etc/postureflow/autoflow").is_err());
+        assert!(delete_custom_profile("home").is_err());
+        assert!(delete_custom_profile("travel").is_err());
     }
 }

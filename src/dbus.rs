@@ -5,17 +5,25 @@ use crate::system;
 
 pub const DBUS_INTERFACE: &str = "io.github.mzia.PostureFlow";
 pub const DBUS_PATH: &str = "/io/github/mzia/PostureFlow";
+pub const POLKIT_ACTION_SET_PROFILE: &str = "io.github.mzia.PostureFlow.set-profile";
+pub const POLKIT_ACTION_ADMIN: &str = "io.github.mzia.PostureFlow.admin";
 
 #[derive(Clone)]
 pub struct PostureFlowService {
     active_profile: Arc<Mutex<String>>,
+    enforce_polkit: bool,
 }
 
 impl PostureFlowService {
     pub fn new() -> Self {
+        Self::new_with_polkit(true)
+    }
+
+    pub fn new_with_polkit(enforce_polkit: bool) -> Self {
         let current = system::get_active_profile();
         Self {
             active_profile: Arc::new(Mutex::new(current)),
+            enforce_polkit,
         }
     }
 
@@ -45,7 +53,7 @@ impl PostureFlowService {
         #[zbus(header)] hdr: zbus::message::Header<'_>,
         profile: String,
     ) -> fdo::Result<()> {
-        check_posture_auth(conn, hdr.sender()).await?;
+        check_posture_auth(conn, hdr.sender(), POLKIT_ACTION_SET_PROFILE, self.enforce_polkit).await?;
 
         let target_id = profile.trim().to_lowercase();
         system::apply_profile_by_id(&target_id)
@@ -109,7 +117,7 @@ impl PostureFlowService {
         #[zbus(header)] hdr: zbus::message::Header<'_>,
         toml_content: String,
     ) -> fdo::Result<String> {
-        check_posture_auth(conn, hdr.sender()).await?;
+        check_posture_auth(conn, hdr.sender(), POLKIT_ACTION_ADMIN, self.enforce_polkit).await?;
 
         let parsed = crate::config::ProfileConfig::from_toml(&toml_content)
             .map_err(|e| fdo::Error::InvalidArgs(format!("TOML syntax error: {}", e)))?;
@@ -126,7 +134,7 @@ impl PostureFlowService {
         #[zbus(header)] hdr: zbus::message::Header<'_>,
         id: String,
     ) -> fdo::Result<()> {
-        check_posture_auth(conn, hdr.sender()).await?;
+        check_posture_auth(conn, hdr.sender(), POLKIT_ACTION_ADMIN, self.enforce_polkit).await?;
 
         crate::config::delete_custom_profile(&id)
             .map_err(|e| fdo::Error::Failed(e))
@@ -144,7 +152,7 @@ impl PostureFlowService {
         #[zbus(connection)] conn: &zbus::Connection,
         #[zbus(header)] hdr: zbus::message::Header<'_>,
     ) -> fdo::Result<()> {
-        check_posture_auth(conn, hdr.sender()).await?;
+        check_posture_auth(conn, hdr.sender(), POLKIT_ACTION_ADMIN, self.enforce_polkit).await?;
 
         system::reset_to_defaults()
             .map_err(|e| fdo::Error::Failed(e))?;
@@ -179,7 +187,7 @@ impl PostureFlowService {
         port: u16,
         proto: String,
     ) -> fdo::Result<()> {
-        check_posture_auth(conn, hdr.sender()).await?;
+        check_posture_auth(conn, hdr.sender(), POLKIT_ACTION_ADMIN, self.enforce_polkit).await?;
         system::block_port(port, &proto)
             .map_err(|e| fdo::Error::Failed(e))
     }
@@ -200,7 +208,7 @@ impl PostureFlowService {
         #[zbus(header)] hdr: zbus::message::Header<'_>,
         enabled: bool,
     ) -> fdo::Result<()> {
-        check_posture_auth(conn, hdr.sender()).await?;
+        check_posture_auth(conn, hdr.sender(), POLKIT_ACTION_ADMIN, self.enforce_polkit).await?;
         let mut cfg = crate::autoflow::load_autoflow_config();
         cfg.enabled = enabled;
         crate::autoflow::save_autoflow_config(&cfg)
@@ -222,7 +230,7 @@ impl PostureFlowService {
         #[zbus(header)] hdr: zbus::message::Header<'_>,
         toml_str: String,
     ) -> fdo::Result<()> {
-        check_posture_auth(conn, hdr.sender()).await?;
+        check_posture_auth(conn, hdr.sender(), POLKIT_ACTION_ADMIN, self.enforce_polkit).await?;
         let cfg: crate::autoflow::AutoFlowConfig = toml::from_str(&toml_str)
             .map_err(|e| fdo::Error::InvalidArgs(format!("Invalid TOML syntax: {}", e)))?;
         crate::autoflow::save_autoflow_config(&cfg)
@@ -253,9 +261,11 @@ impl PostureFlowService {
         #[zbus(header)] hdr: zbus::message::Header<'_>,
         toml_str: String,
     ) -> fdo::Result<()> {
-        check_posture_auth(conn, hdr.sender()).await?;
+        check_posture_auth(conn, hdr.sender(), POLKIT_ACTION_ADMIN, self.enforce_polkit).await?;
         let cfg: crate::triggers::TriggersConfig = toml::from_str(&toml_str)
             .map_err(|e| fdo::Error::InvalidArgs(format!("Invalid TOML syntax: {}", e)))?;
+        crate::triggers::validate_triggers_config(&cfg)
+            .map_err(|e| fdo::Error::InvalidArgs(format!("Invalid triggers config: {}", e)))?;
         crate::triggers::save_triggers_config(&cfg)
             .map_err(|e| fdo::Error::Failed(e))?;
         Ok(())
@@ -290,7 +300,7 @@ impl PostureFlowService {
         #[zbus(header)] hdr: zbus::message::Header<'_>,
         toml_str: String,
     ) -> fdo::Result<()> {
-        check_posture_auth(conn, hdr.sender()).await?;
+        check_posture_auth(conn, hdr.sender(), POLKIT_ACTION_ADMIN, self.enforce_polkit).await?;
         let cfg: crate::schedule::CircadianConfig = toml::from_str(&toml_str)
             .map_err(|e| fdo::Error::InvalidArgs(format!("Invalid TOML syntax: {}", e)))?;
         crate::schedule::save_schedule_config(&cfg)
@@ -305,7 +315,7 @@ impl PostureFlowService {
         #[zbus(header)] hdr: zbus::message::Header<'_>,
         enabled: bool,
     ) -> fdo::Result<()> {
-        check_posture_auth(conn, hdr.sender()).await?;
+        check_posture_auth(conn, hdr.sender(), POLKIT_ACTION_ADMIN, self.enforce_polkit).await?;
         let mut cfg = crate::schedule::load_schedule_config();
         cfg.enabled = enabled;
         crate::schedule::save_schedule_config(&cfg)
@@ -320,7 +330,7 @@ impl PostureFlowService {
         #[zbus(header)] hdr: zbus::message::Header<'_>,
         enabled: bool,
     ) -> fdo::Result<()> {
-        check_posture_auth(conn, hdr.sender()).await?;
+        check_posture_auth(conn, hdr.sender(), POLKIT_ACTION_ADMIN, self.enforce_polkit).await?;
         let mut cfg = crate::triggers::load_triggers_config();
         cfg.enabled = enabled;
         crate::triggers::save_triggers_config(&cfg)
@@ -342,7 +352,7 @@ impl PostureFlowService {
         #[zbus(header)] hdr: zbus::message::Header<'_>,
         toml_str: String,
     ) -> fdo::Result<()> {
-        check_posture_auth(conn, hdr.sender()).await?;
+        check_posture_auth(conn, hdr.sender(), POLKIT_ACTION_ADMIN, self.enforce_polkit).await?;
         let cfg: crate::hardware::HardwareDefenseConfig = crate::hardware::HardwareDefenseConfig::from_toml(&toml_str)
             .map_err(|e| fdo::Error::InvalidArgs(format!("Invalid TOML syntax: {}", e)))?;
         let is_system = system::is_privileged();
@@ -357,7 +367,7 @@ impl PostureFlowService {
         #[zbus(connection)] conn: &zbus::Connection,
         #[zbus(header)] hdr: zbus::message::Header<'_>,
     ) -> fdo::Result<()> {
-        check_posture_auth(conn, hdr.sender()).await?;
+        check_posture_auth(conn, hdr.sender(), POLKIT_ACTION_SET_PROFILE, self.enforce_polkit).await?;
         crate::hardware::sensors::emergency_kill_all_sensors()
             .map_err(|e| fdo::Error::Failed(e))
     }
@@ -368,7 +378,7 @@ impl PostureFlowService {
         #[zbus(connection)] conn: &zbus::Connection,
         #[zbus(header)] hdr: zbus::message::Header<'_>,
     ) -> fdo::Result<()> {
-        check_posture_auth(conn, hdr.sender()).await?;
+        check_posture_auth(conn, hdr.sender(), POLKIT_ACTION_SET_PROFILE, self.enforce_polkit).await?;
         crate::hardware::sensors::restore_all_sensors()
             .map_err(|e| fdo::Error::Failed(e))
     }
@@ -385,48 +395,55 @@ impl PostureFlowService {
     async fn profile_changed(ctxt: &zbus::SignalContext<'_>, new_profile: &str) -> zbus::Result<()>;
 }
 
-/// Verifies caller via PolicyKit (Polkit) authority over D-Bus
+/// Verifies caller via PolicyKit (Polkit) authority over D-Bus.
+/// Fails closed on the system bus whenever `enforce_polkit` is true.
 async fn check_posture_auth(
     conn: &zbus::Connection,
     sender: Option<&zbus::names::UniqueName<'_>>,
+    action_id: &str,
+    enforce_polkit: bool,
 ) -> fdo::Result<()> {
-    let sender_unique = match sender {
-        Some(s) => s,
-        None => return Ok(()),
-    };
-
-    let sender_name = sender_unique.as_str();
-    if sender_name.is_empty() {
+    if !enforce_polkit {
         return Ok(());
     }
 
-    let auth_proxy = match zbus::fdo::DBusProxy::new(conn).await {
-        Ok(p) => p,
-        Err(_) => return Ok(()),
-    };
+    let sender_unique = sender.ok_or_else(|| {
+        fdo::Error::AccessDenied("Missing D-Bus sender identity; authorization denied".into())
+    })?;
+
+    let sender_name = sender_unique.as_str();
+    if sender_name.is_empty() {
+        return Err(fdo::Error::AccessDenied(
+            "Empty D-Bus sender identity; authorization denied".into(),
+        ));
+    }
+
+    let auth_proxy = zbus::fdo::DBusProxy::new(conn).await.map_err(|e| {
+        fdo::Error::AccessDenied(format!("Failed to query D-Bus daemon for caller UID: {}", e))
+    })?;
 
     let bus_name = zbus::names::BusName::from(sender_unique.clone().to_owned());
-    let uid = match auth_proxy.get_connection_unix_user(bus_name).await {
-        Ok(u) => u,
-        Err(_) => return Ok(()),
-    };
+    let uid = auth_proxy
+        .get_connection_unix_user(bus_name)
+        .await
+        .map_err(|e| {
+            fdo::Error::AccessDenied(format!("Failed to resolve caller Unix UID: {}", e))
+        })?;
 
     if uid == 0 {
         return Ok(());
     }
 
-    let authority_proxy = zbus::Proxy::new(
+    let authority = zbus::Proxy::new(
         conn,
         "org.freedesktop.PolicyKit1",
         "/org/freedesktop/PolicyKit1/Authority",
         "org.freedesktop.PolicyKit1.Authority",
     )
-    .await;
-
-    let authority = match authority_proxy {
-        Ok(a) => a,
-        Err(_) => return Ok(()),
-    };
+    .await
+    .map_err(|e| {
+        fdo::Error::AccessDenied(format!("PolicyKit authority unavailable: {}", e))
+    })?;
 
     let mut subject_details = std::collections::HashMap::new();
     subject_details.insert(
@@ -439,34 +456,22 @@ async fn check_posture_auth(
     let flags: u32 = 1; // AllowUserInteraction
     let cancellation_id = "";
 
-    let result = authority
+    let (is_authorized, _, _) = authority
         .call::<_, _, (bool, bool, std::collections::HashMap<String, String>)>(
             "CheckAuthorization",
-            &(
-                subject,
-                "io.github.mzia.PostureFlow.set-profile",
-                details,
-                flags,
-                cancellation_id,
-            ),
+            &(subject, action_id, details, flags, cancellation_id),
         )
-        .await;
-
-    let is_authorized = match result {
-        Ok((authorized, _, _)) => authorized,
-        Err(e) => {
-            let err_str = e.to_string();
-            if err_str.contains("ServiceUnknown") || err_str.contains("NameHasNoOwner") {
-                // In test environments or session bus without polkit daemon
-                return Ok(());
-            }
-            eprintln!("[!] Polkit query error: {}", e);
-            return Err(fdo::Error::Failed(format!("PolicyKit error: {}", e)));
-        }
-    };
+        .await
+        .map_err(|e| {
+            eprintln!("[!] Polkit query error for action '{}': {}", action_id, e);
+            fdo::Error::AccessDenied(format!("PolicyKit authorization check failed: {}", e))
+        })?;
 
     if !is_authorized {
-        return Err(fdo::Error::AccessDenied("Polkit authorization required to set profile or modify system posture".into()));
+        return Err(fdo::Error::AccessDenied(format!(
+            "Polkit authorization required for action '{}'",
+            action_id
+        )));
     }
 
     Ok(())
