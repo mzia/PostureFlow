@@ -236,7 +236,13 @@ pub fn apply_profile_config(config: &crate::config::ProfileConfig) -> Result<(),
     // 2. Limits
     let mut limits_content = String::new();
     if let Some(ref core) = config.limits.core_dump {
-        limits_content.push_str(&format!("* soft core {}\n", core));
+        let c = core.trim();
+        if c == "0" || c == "unlimited" || c.parse::<u64>().is_ok() {
+            limits_content.push_str(&format!("* soft core {}\n", c));
+            if c == "0" {
+                limits_content.push_str("* hard core 0\n");
+            }
+        }
     }
     if let Some(nofile) = config.limits.nofile_soft {
         limits_content.push_str(&format!("* soft nofile {}\n", nofile));
@@ -260,9 +266,15 @@ pub fn apply_profile_config(config: &crate::config::ProfileConfig) -> Result<(),
     clean_ufw_custom_rules();
 
     for iface in &config.firewall.allow_interfaces {
-        if iface.contains('+') || std::path::Path::new(&format!("/sys/class/net/{}", iface)).exists() {
-            let _ = execute("ufw", &["allow", "in", "on", iface, "comment", "Profile Interface"]);
-            let _ = execute("ufw", &["allow", "out", "on", iface, "comment", "Profile Interface"]);
+        let Ok(clean_iface) = crate::config::validator::validate_interface_name(iface) else {
+            eprintln!("[!] Skipping invalid interface name: {}", iface);
+            continue;
+        };
+        if clean_iface.contains('+')
+            || std::path::Path::new(&format!("/sys/class/net/{}", clean_iface)).exists()
+        {
+            let _ = execute("ufw", &["allow", "in", "on", &clean_iface, "comment", "Profile Interface"]);
+            let _ = execute("ufw", &["allow", "out", "on", &clean_iface, "comment", "Profile Interface"]);
         }
     }
 
@@ -335,11 +347,14 @@ pub fn apply_profile_config(config: &crate::config::ProfileConfig) -> Result<(),
 pub fn apply_lifecycle_hooks(previous: Option<&crate::config::ProfileConfig>, target: &crate::config::ProfileConfig) {
     #[cfg(unix)]
     {
-        // 1. Exiting previous profile: run on_exit command, cloak credentials if leaving dev, and pause dev services
+        // 1. Exiting previous profile: cloak credentials if leaving dev, and pause dev services.
+        // Arbitrary shell hooks (on_exit / on_enter) are intentionally NOT executed as root.
         if let Some(prev) = previous {
             if prev.profile.id != target.profile.id {
                 if let Some(ref exit_cmd) = prev.hooks.on_exit {
-                    let _ = Command::new("sh").args(["-c", exit_cmd]).spawn();
+                    if !exit_cmd.trim().is_empty() && !is_privileged() {
+                        let _ = Command::new("sh").args(["-c", exit_cmd]).spawn();
+                    }
                 }
 
                 // If leaving dev profile: cloak credentials, purge ssh-agent, lock password managers
@@ -359,9 +374,11 @@ pub fn apply_lifecycle_hooks(previous: Option<&crate::config::ProfileConfig>, ta
                 // Stop user systemd services managed by previous profile if not in target
                 for srv in &prev.hooks.manage_systemd_services {
                     if !target.hooks.manage_systemd_services.contains(srv) {
-                        let _ = Command::new("systemctl")
-                            .args(["--user", "stop", srv])
-                            .spawn();
+                        if let Ok(clean_srv) = crate::config::validator::validate_systemd_unit_name(srv) {
+                            let _ = Command::new("systemctl")
+                                .args(["--user", "stop", &clean_srv])
+                                .spawn();
+                        }
                     }
                 }
             }
@@ -379,13 +396,17 @@ pub fn apply_lifecycle_hooks(previous: Option<&crate::config::ProfileConfig>, ta
         }
 
         for srv in &target.hooks.manage_systemd_services {
-            let _ = Command::new("systemctl")
-                .args(["--user", "start", srv])
-                .spawn();
+            if let Ok(clean_srv) = crate::config::validator::validate_systemd_unit_name(srv) {
+                let _ = Command::new("systemctl")
+                    .args(["--user", "start", &clean_srv])
+                    .spawn();
+            }
         }
 
         if let Some(ref enter_cmd) = target.hooks.on_enter {
-            let _ = Command::new("sh").args(["-c", enter_cmd]).spawn();
+            if !enter_cmd.trim().is_empty() && !is_privileged() {
+                let _ = Command::new("sh").args(["-c", enter_cmd]).spawn();
+            }
         }
     }
 }
@@ -608,14 +629,38 @@ pub fn lock_desktop_session() -> Result<(), String> {
     }
 }
 
+#[cfg(unix)]
+fn sensor_flag_path(name: &str) -> std::path::PathBuf {
+    if is_privileged() {
+        std::path::PathBuf::from(format!("/run/{}", name))
+    } else if let Ok(dir) = std::env::var("XDG_RUNTIME_DIR") {
+        let p = std::path::PathBuf::from(dir);
+        if p.is_dir() {
+            return p.join(name);
+        }
+        std::path::PathBuf::from(format!("/tmp/{}", name))
+    } else {
+        std::path::PathBuf::from(format!("/tmp/{}", name))
+    }
+}
+
+#[cfg(unix)]
+fn is_sensor_flag_set(name: &str) -> bool {
+    if std::path::Path::new(&format!("/run/{}", name)).exists() {
+        return true;
+    }
+    if !is_privileged() {
+        return sensor_flag_path(name).exists();
+    }
+    false
+}
+
 pub fn apply_camera_blocked(blocked: bool) -> Result<(), String> {
     #[cfg(unix)]
     {
-        let flag_path = std::path::Path::new("/run/postureflow_camera_blocked");
-        let fallback_flag = std::path::Path::new("/tmp/postureflow_camera_blocked");
+        let flag_path = sensor_flag_path("postureflow_camera_blocked");
         if blocked {
-            let _ = fs::write(flag_path, "blocked");
-            let _ = fs::write(fallback_flag, "blocked");
+            let _ = fs::write(&flag_path, "blocked");
 
             // Attempt kernel driver unbind if privileged
             if is_privileged() {
@@ -629,8 +674,7 @@ pub fn apply_camera_blocked(blocked: bool) -> Result<(), String> {
                 }
             }
         } else {
-            let _ = fs::remove_file(flag_path);
-            let _ = fs::remove_file(fallback_flag);
+            let _ = fs::remove_file(&flag_path);
 
             // Re-bind devices or reload driver
             if is_privileged() {
@@ -649,8 +693,7 @@ pub fn apply_camera_blocked(blocked: bool) -> Result<(), String> {
 pub fn is_camera_blocked() -> bool {
     #[cfg(unix)]
     {
-        std::path::Path::new("/run/postureflow_camera_blocked").exists()
-            || std::path::Path::new("/tmp/postureflow_camera_blocked").exists()
+        is_sensor_flag_set("postureflow_camera_blocked")
     }
     #[cfg(windows)]
     {
@@ -661,17 +704,14 @@ pub fn is_camera_blocked() -> bool {
 pub fn apply_microphone_muted(muted: bool) -> Result<(), String> {
     #[cfg(unix)]
     {
-        let flag_path = std::path::Path::new("/run/postureflow_mic_muted");
-        let fallback_flag = std::path::Path::new("/tmp/postureflow_mic_muted");
+        let flag_path = sensor_flag_path("postureflow_mic_muted");
         if muted {
-            let _ = fs::write(flag_path, "muted");
-            let _ = fs::write(fallback_flag, "muted");
+            let _ = fs::write(&flag_path, "muted");
             let _ = execute("wpctl", &["set-mute", "@DEFAULT_AUDIO_SOURCE@", "1"]);
             let _ = execute("pactl", &["set-source-mute", "@DEFAULT_SOURCE@", "1"]);
             let _ = execute("amixer", &["set", "Capture", "nocap"]);
         } else {
-            let _ = fs::remove_file(flag_path);
-            let _ = fs::remove_file(fallback_flag);
+            let _ = fs::remove_file(&flag_path);
             let _ = execute("wpctl", &["set-mute", "@DEFAULT_AUDIO_SOURCE@", "0"]);
             let _ = execute("pactl", &["set-source-mute", "@DEFAULT_SOURCE@", "0"]);
             let _ = execute("amixer", &["set", "Capture", "cap"]);
@@ -688,9 +728,7 @@ pub fn apply_microphone_muted(muted: bool) -> Result<(), String> {
 pub fn is_microphone_muted() -> bool {
     #[cfg(unix)]
     {
-        if std::path::Path::new("/run/postureflow_mic_muted").exists()
-            || std::path::Path::new("/tmp/postureflow_mic_muted").exists()
-        {
+        if is_sensor_flag_set("postureflow_mic_muted") {
             return true;
         }
         if let Ok(out) = execute("wpctl", &["get-volume", "@DEFAULT_AUDIO_SOURCE@"]) {
@@ -714,16 +752,13 @@ pub fn is_microphone_muted() -> bool {
 pub fn apply_location_blocked(blocked: bool) -> Result<(), String> {
     #[cfg(unix)]
     {
-        let flag_path = std::path::Path::new("/run/postureflow_loc_blocked");
-        let fallback_flag = std::path::Path::new("/tmp/postureflow_loc_blocked");
+        let flag_path = sensor_flag_path("postureflow_loc_blocked");
         if blocked {
-            let _ = fs::write(flag_path, "blocked");
-            let _ = fs::write(fallback_flag, "blocked");
+            let _ = fs::write(&flag_path, "blocked");
             let _ = execute("systemctl", &["stop", "geoclue.service"]);
             let _ = execute("gsettings", &["set", "org.gnome.system.location", "enabled", "false"]);
         } else {
-            let _ = fs::remove_file(flag_path);
-            let _ = fs::remove_file(fallback_flag);
+            let _ = fs::remove_file(&flag_path);
             let _ = execute("systemctl", &["start", "geoclue.service"]);
             let _ = execute("gsettings", &["set", "org.gnome.system.location", "enabled", "true"]);
         }
@@ -739,8 +774,7 @@ pub fn apply_location_blocked(blocked: bool) -> Result<(), String> {
 pub fn is_location_blocked() -> bool {
     #[cfg(unix)]
     {
-        std::path::Path::new("/run/postureflow_loc_blocked").exists()
-            || std::path::Path::new("/tmp/postureflow_loc_blocked").exists()
+        is_sensor_flag_set("postureflow_loc_blocked")
     }
     #[cfg(windows)]
     {
@@ -749,24 +783,36 @@ pub fn is_location_blocked() -> bool {
 }
 
 pub fn block_offender_ip(ip: &str) -> Result<(), String> {
+    let parsed_ip: std::net::IpAddr = ip
+        .trim()
+        .parse()
+        .map_err(|_| format!("Invalid IP address '{}'", ip))?;
+    if parsed_ip.is_loopback() || parsed_ip.is_unspecified() || parsed_ip.is_multicast() {
+        return Err(format!(
+            "Refusing to block loopback/unspecified/multicast IP '{}'",
+            parsed_ip
+        ));
+    }
+    let clean_ip = parsed_ip.to_string();
+
     #[cfg(unix)]
     {
         if !is_privileged() {
             return Err("Root/Administrator privileges required to block IP address".to_string());
         }
-        execute("ufw", &["insert", "1", "deny", "from", ip, "comment", "PostureFlow Honeypot Trap"])?;
+        execute("ufw", &["insert", "1", "deny", "from", &clean_ip, "comment", "PostureFlow Honeypot Trap"])?;
         let _ = execute("ufw", &["reload"]);
         Ok(())
     }
     #[cfg(windows)]
     {
-        let rule_name = format!("PostureFlow-Honeypot-{}", ip);
+        let rule_name = format!("PostureFlow-Honeypot-{}", clean_ip);
         let _ = Command::new("netsh")
             .args([
                 "advfirewall", "firewall", "add", "rule",
                 &format!("name={}", rule_name),
                 "dir=in", "action=block",
-                &format!("remoteip={}", ip),
+                &format!("remoteip={}", clean_ip),
                 "enable=yes",
                 "description=Blocked via PostureFlow Honeypot Trap",
             ])
@@ -1066,6 +1112,13 @@ pub fn block_port(port: u16, proto: &str) -> Result<(), String> {
     if !is_privileged() {
         return Err("Root/Administrator privileges required to block ports".to_string());
     }
+    if port == 0 {
+        return Err("Port number cannot be 0".to_string());
+    }
+    let clean_proto = proto.trim().to_lowercase();
+    if clean_proto != "tcp" && clean_proto != "udp" {
+        return Err(format!("Invalid protocol '{}': expected 'tcp' or 'udp'", proto));
+    }
 
     #[cfg(windows)]
     {
@@ -1075,7 +1128,7 @@ pub fn block_port(port: u16, proto: &str) -> Result<(), String> {
                 "advfirewall", "firewall", "add", "rule",
                 &format!("name={}", rule_name),
                 "dir=in", "action=block",
-                &format!("protocol={}", proto.to_uppercase()),
+                &format!("protocol={}", clean_proto.to_uppercase()),
                 &format!("localport={}", port),
                 "enable=yes",
                 "description=Blocked via PostureFlow Port Inspector",
@@ -1086,7 +1139,7 @@ pub fn block_port(port: u16, proto: &str) -> Result<(), String> {
 
     #[cfg(unix)]
     {
-        let rule = format!("{}/{}", port, proto);
+        let rule = format!("{}/{}", port, clean_proto);
         execute("ufw", &["deny", &rule, "comment", "Blocked via PostureFlow Port Inspector"])?;
         let _ = execute("ufw", &["reload"]);
         Ok(())

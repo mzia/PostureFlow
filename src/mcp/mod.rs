@@ -16,7 +16,9 @@ use crate::hardware::sensors;
 
 pub const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
 pub const SERVER_NAME: &str = "postureflow-mcp";
-pub const SERVER_VERSION: &str = "1.0.1";
+pub const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
+const MAX_MCP_LINE_BYTES: u64 = 64 * 1024;
+const ALLOWED_MCP_PROFILES: &[&str] = &["travel", "work", "home", "dev"];
 
 /// Security ranks for posture profiles (higher = more restrictive/secure).
 pub fn profile_security_rank(profile_id: &str) -> u8 {
@@ -389,7 +391,24 @@ impl McpServer {
         if self.current_profile_override.is_some() {
             self.current_profile_override = Some("travel".to_string());
         } else {
-            let _ = system::apply_profile_by_id("travel");
+            if !system::is_privileged() {
+                return Ok(json!({
+                    "content": [{
+                        "type": "text",
+                        "text": "⚠️ Lockdown requires privileged access or running postureflow-daemon. Run 'sudo postureflow --travel' on the host."
+                    }],
+                    "isError": true
+                }));
+            }
+            if let Err(err) = system::apply_profile_by_id("travel") {
+                return Ok(json!({
+                    "content": [{
+                        "type": "text",
+                        "text": format!("⚠️ Failed to apply Travel lockdown: {}", err)
+                    }],
+                    "isError": true
+                }));
+            }
         }
 
         // 2. Lock desktop screen session
@@ -417,7 +436,22 @@ impl McpServer {
         let target = args.get("target_profile")
             .and_then(|v| v.as_str())
             .ok_or((-32602, "Missing 'target_profile'".to_string()))?
+            .trim()
             .to_lowercase();
+
+        // Strict closed-enum allowlist: prevent lateral switching to arbitrary custom profiles
+        if !ALLOWED_MCP_PROFILES.contains(&target.as_str()) {
+            return Ok(json!({
+                "content": [{
+                    "type": "text",
+                    "text": format!(
+                        "⛔ ZERO-TRUST POLICY REJECTION: Profile '{}' is not in the allowed built-in set {:?}.",
+                        target, ALLOWED_MCP_PROFILES
+                    )
+                }],
+                "isError": true
+            }));
+        }
 
         let reason = args.get("reason")
             .and_then(|v| v.as_str())
@@ -456,7 +490,27 @@ impl McpServer {
         if self.current_profile_override.is_some() {
             self.current_profile_override = Some(target.clone());
         } else {
-            let _ = system::apply_profile_by_id(&target);
+            if !system::is_privileged() {
+                return Ok(json!({
+                    "content": [{
+                        "type": "text",
+                        "text": format!(
+                            "⚠️ Posture switch to '{}' requires elevated privileges. Run 'sudo postureflow --{}' on the host.",
+                            target, target
+                        )
+                    }],
+                    "isError": true
+                }));
+            }
+            if let Err(err) = system::apply_profile_by_id(&target) {
+                return Ok(json!({
+                    "content": [{
+                        "type": "text",
+                        "text": format!("⚠️ Failed to apply posture '{}': {}", target, err)
+                    }],
+                    "isError": true
+                }));
+            }
         }
 
         let success_msg = format!(
@@ -478,13 +532,32 @@ impl McpServer {
 
 /// Runs the standard input/output JSON-RPC event loop for Model Context Protocol.
 pub fn run_stdio_server() -> io::Result<()> {
+    use std::io::Read;
     let stdin = io::stdin();
+    let mut reader = stdin.lock();
     let mut stdout = io::stdout();
     let mut server = McpServer::new();
 
-    for line in stdin.lock().lines() {
-        let line = line?;
-        if let Some(response) = server.handle_message(&line) {
+    loop {
+        let mut line = String::new();
+        let bytes = (&mut reader).take(MAX_MCP_LINE_BYTES + 1).read_line(&mut line)?;
+        if bytes == 0 {
+            break;
+        }
+        if bytes as u64 > MAX_MCP_LINE_BYTES {
+            // Drain remainder of oversized line and report JSON-RPC invalid request
+            let mut discard = String::new();
+            let _ = reader.read_line(&mut discard);
+            let err_resp = json!({
+                "jsonrpc": "2.0",
+                "id": Value::Null,
+                "error": { "code": -32600, "message": "Request line exceeds 64 KB safety limit" }
+            });
+            writeln!(stdout, "{}", err_resp)?;
+            stdout.flush()?;
+            continue;
+        }
+        if let Some(response) = server.handle_message(line.trim_end_matches(&['\r', '\n'][..])) {
             writeln!(stdout, "{}", response)?;
             stdout.flush()?;
         }
@@ -620,5 +693,29 @@ mod tests {
 
         assert_eq!(resp["result"]["isError"], false);
         assert_eq!(server.get_active_profile(), "travel");
+    }
+
+    #[test]
+    fn test_zero_trust_rejects_arbitrary_custom_profile() {
+        let mut server = McpServer::with_simulated_profile("dev");
+
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": 103,
+            "method": "tools/call",
+            "params": {
+                "name": "request_posture_switch",
+                "arguments": {
+                    "target_profile": "evil-custom-profile",
+                    "reason": "Lateral switch attempt"
+                }
+            }
+        });
+
+        let resp_str = server.handle_message(&req.to_string()).expect("Response");
+        let resp: Value = serde_json::from_str(&resp_str).unwrap();
+
+        assert_eq!(resp["result"]["isError"], true);
+        assert_eq!(server.get_active_profile(), "dev");
     }
 }

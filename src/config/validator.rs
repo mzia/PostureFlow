@@ -7,24 +7,147 @@ pub struct ValidationReport {
     pub sanitized_config: ProfileConfig,
 }
 
+/// Validates and normalizes a profile ID against a strict allowlist (prevents CWE-22 path traversal).
+pub fn validate_profile_id(id: &str) -> Result<String, String> {
+    let normalized = id.trim().to_lowercase();
+    if normalized.is_empty() {
+        return Err("Profile ID cannot be empty".to_string());
+    }
+    if normalized.len() > 32 {
+        return Err("Profile ID cannot exceed 32 characters".to_string());
+    }
+    if !normalized
+        .chars()
+        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+    {
+        return Err(format!(
+            "Invalid profile ID '{}'. Only lowercase letters, digits, '-', and '_' are allowed.",
+            normalized
+        ));
+    }
+    Ok(normalized)
+}
+
+/// Validates a single sysctl key/value pair against injection and dangerous execution keys.
+pub fn validate_sysctl_entry(key: &str, val: &str) -> Result<String, String> {
+    let k = key.trim();
+    let v = val.trim();
+
+    if k.is_empty() || k.len() > 128 {
+        return Err(format!("Invalid sysctl key '{}'", key));
+    }
+    if k.contains("..")
+        || !k
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_' | '-'))
+    {
+        return Err(format!(
+            "Sysctl key '{}' contains disallowed characters.",
+            key
+        ));
+    }
+
+    let allowed_prefixes = ["kernel.", "fs.", "vm.", "net.ipv4.", "net.ipv6."];
+    if !allowed_prefixes.iter().any(|pref| k.starts_with(pref)) {
+        return Err(format!(
+            "Sysctl key '{}' is not permitted. Only kernel.*, fs.*, vm.*, net.ipv4.*, and net.ipv6.* are allowed.",
+            key
+        ));
+    }
+
+    if v.is_empty() || v.len() > 128 || v.chars().any(|c| matches!(c, '\n' | '\r' | '\0')) {
+        return Err(format!(
+            "Invalid sysctl value for '{}': empty, too long, or contains control characters.",
+            k
+        ));
+    }
+
+    // Disallow kernel command-execution sysctls outright
+    const FORBIDDEN_KEYS: &[&str] = &[
+        "kernel.modprobe",
+        "kernel.hotplug",
+        "kernel.poweroff_cmd",
+    ];
+    if FORBIDDEN_KEYS.contains(&k) {
+        return Err(format!(
+            "Sysctl key '{}' is disallowed for security reasons.",
+            k
+        ));
+    }
+
+    if k == "kernel.core_pattern" && v.starts_with('|') {
+        return Err(
+            "Piping kernel.core_pattern to arbitrary programs is disallowed for security."
+                .to_string(),
+        );
+    }
+
+    Ok(v.to_string())
+}
+
+/// Validates a CPU Energy Performance Preference (EPP) hint.
+pub fn validate_cpu_epp(epp: &str) -> Result<String, String> {
+    let epp_lower = epp.trim().to_lowercase();
+    if ![
+        "default",
+        "performance",
+        "balance_performance",
+        "balance_power",
+        "power",
+    ]
+    .contains(&epp_lower.as_str())
+    {
+        return Err(format!(
+            "Invalid cpu_epp '{}'. Expected 'default', 'performance', 'balance_performance', 'balance_power', or 'power'.",
+            epp
+        ));
+    }
+    Ok(epp_lower)
+}
+
+/// Validates a network interface name (optionally ending in `+` for UFW wildcard matching).
+pub fn validate_interface_name(iface: &str) -> Result<String, String> {
+    let trimmed = iface.trim();
+    if trimmed.is_empty() || trimmed.len() > 16 || trimmed.starts_with('-') || trimmed.contains("..") {
+        return Err(format!("Invalid network interface name '{}'", iface));
+    }
+    let body = trimmed.strip_suffix('+').unwrap_or(trimmed);
+    if body.is_empty()
+        || !body
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    {
+        return Err(format!(
+            "Invalid network interface name '{}': contains disallowed characters.",
+            iface
+        ));
+    }
+    Ok(trimmed.to_string())
+}
+
+/// Validates a systemd unit name against flag/argument injection.
+pub fn validate_systemd_unit_name(unit: &str) -> Result<String, String> {
+    let trimmed = unit.trim();
+    if trimmed.is_empty() || trimmed.len() > 128 || trimmed.starts_with('-') || trimmed.contains("..") {
+        return Err(format!("Invalid systemd unit name '{}'", unit));
+    }
+    if !trimmed
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '@' | '.' | '_' | '-' | ':'))
+    {
+        return Err(format!(
+            "Invalid systemd unit name '{}': contains disallowed characters.",
+            unit
+        ));
+    }
+    Ok(trimmed.to_string())
+}
+
 pub fn validate_and_sanitize(mut config: ProfileConfig) -> Result<ValidationReport, String> {
     let mut warnings = Vec::new();
 
     // 1. Validate ID
-    let id = config.profile.id.trim().to_lowercase();
-    if id.is_empty() {
-        return Err("Profile ID cannot be empty".to_string());
-    }
-    if id.len() > 32 {
-        return Err("Profile ID cannot exceed 32 characters".to_string());
-    }
-    if !id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_') {
-        return Err(format!(
-            "Invalid profile ID '{}'. Only lowercase letters, digits, '-', and '_' are allowed.",
-            id
-        ));
-    }
-    config.profile.id = id;
+    config.profile.id = validate_profile_id(&config.profile.id)?;
 
     // 2. Validate Name
     config.profile.name = config.profile.name.trim().to_string();
@@ -60,9 +183,14 @@ pub fn validate_and_sanitize(mut config: ProfileConfig) -> Result<ValidationRepo
     }
     config.firewall.default_outgoing = out;
 
-    // 5. Validate Port Rules
-    for port_rule in &config.firewall.allow_ports {
-        let p = port_rule.port.trim();
+    // 4b. Validate Allowed Interfaces
+    for iface in &mut config.firewall.allow_interfaces {
+        *iface = validate_interface_name(iface)?;
+    }
+
+    // 5. Validate Port Rules (and persist normalized form)
+    for port_rule in &mut config.firewall.allow_ports {
+        let p = port_rule.port.trim().to_lowercase();
         if p.is_empty() {
             return Err("Port rule cannot be empty".to_string());
         }
@@ -73,7 +201,7 @@ pub fn validate_and_sanitize(mut config: ProfileConfig) -> Result<ValidationRepo
             return Err(format!("Invalid port format '{}'. Expected '<port>/<protocol>'.", p));
         }
         if parts.len() == 2 {
-            let proto = parts[1].to_lowercase();
+            let proto = parts[1];
             if proto != "tcp" && proto != "udp" {
                 return Err(format!("Invalid protocol '{}' in port '{}'. Expected 'tcp' or 'udp'.", proto, p));
             }
@@ -96,34 +224,40 @@ pub fn validate_and_sanitize(mut config: ProfileConfig) -> Result<ValidationRepo
                 return Err("Port number cannot be 0".to_string());
             }
         }
+
+        port_rule.port = p;
+        let comment = port_rule.comment.trim().to_string();
+        if comment.chars().any(|c| matches!(c, '\n' | '\r' | '\0')) || comment.starts_with('-') {
+            return Err(format!("Invalid firewall comment '{}'", port_rule.comment));
+        }
+        port_rule.comment = comment;
     }
 
-    // 6. Whitelist & Validate Sysctl Keys
-    let allowed_prefixes = ["kernel.", "fs.", "vm.", "net.ipv4.", "net.ipv6."];
+    // 6. Whitelist & Validate Sysctl Keys & Values
+    let mut sanitized_kernel = std::collections::HashMap::with_capacity(config.kernel.len());
     for (key, val) in &config.kernel {
-        let is_allowed = allowed_prefixes.iter().any(|pref| key.starts_with(pref));
-        if !is_allowed {
+        let mut clean_val = validate_sysctl_entry(key, val)?;
+        let clean_key = key.trim().to_string();
+
+        if clean_key == "kernel.unprivileged_bpf_disabled" && clean_val == "1" {
+            warnings.push("kernel.unprivileged_bpf_disabled=1 irreversibly locks eBPF until reboot. Adjusted to 2 (admin-managed).".to_string());
+            clean_val = "2".to_string();
+        }
+        sanitized_kernel.insert(clean_key, clean_val);
+    }
+    config.kernel = sanitized_kernel;
+
+    // 6b. Validate Security Limits (prevents limits.conf injection)
+    if let Some(ref core) = config.limits.core_dump {
+        let c = core.trim().to_lowercase();
+        let is_valid = c == "0" || c == "unlimited" || c.parse::<u64>().is_ok();
+        if !is_valid {
             return Err(format!(
-                "Sysctl key '{}' is not permitted. Only kernel.*, fs.*, vm.*, net.ipv4.*, and net.ipv6.* are allowed.",
-                key
+                "Invalid limits.core_dump '{}'. Expected '0', 'unlimited', or a non-negative integer.",
+                core
             ));
         }
-
-        // Disallow dangerous keys
-        if key == "kernel.core_pattern" && val.starts_with('|') {
-            return Err("Piping kernel.core_pattern to arbitrary programs is disallowed for security.".to_string());
-        }
-
-        if key == "kernel.unprivileged_bpf_disabled" && val == "1" {
-            warnings.push("kernel.unprivileged_bpf_disabled=1 irreversibly locks eBPF until reboot. Adjusted to 2 (admin-managed).".to_string());
-        }
-    }
-
-    // If eBPF was set to 1, sanitize to 2
-    if let Some(bpf) = config.kernel.get_mut("kernel.unprivileged_bpf_disabled") {
-        if bpf == "1" {
-            *bpf = "2".to_string();
-        }
+        config.limits.core_dump = Some(c);
     }
 
     // 7. Validate Framework battery charge limit if present
@@ -136,27 +270,21 @@ pub fn validate_and_sanitize(mut config: ProfileConfig) -> Result<ValidationRepo
         }
     }
 
-    // 8. Validate power profile if present
+    // 8. Validate power profile if present (and write back normalized lowercase)
     if let Some(ref prof) = config.power.power_profile {
-        let prof_lower = prof.to_lowercase();
+        let prof_lower = prof.trim().to_lowercase();
         if prof_lower != "battery" && prof_lower != "balanced" && prof_lower != "performance" {
             return Err(format!(
                 "Invalid power_profile '{}'. Expected 'battery', 'balanced', or 'performance'.",
                 prof
             ));
         }
+        config.power.power_profile = Some(prof_lower);
     }
 
     // 9. Validate CPU EPP if present
     if let Some(ref epp) = config.power.cpu_epp {
-        let epp_lower = epp.trim().to_lowercase();
-        if !["default", "performance", "balance_performance", "balance_power", "power"].contains(&epp_lower.as_str()) {
-            return Err(format!(
-                "Invalid cpu_epp '{}'. Expected 'default', 'performance', 'balance_performance', 'balance_power', or 'power'.",
-                epp
-            ));
-        }
-        config.power.cpu_epp = Some(epp_lower);
+        config.power.cpu_epp = Some(validate_cpu_epp(epp)?);
     }
 
     // 10. Validate DNS configuration if present
@@ -182,12 +310,46 @@ pub fn validate_and_sanitize(mut config: ProfileConfig) -> Result<ValidationRepo
         config.dns.dnssec = Some(sec_lower);
     }
 
-    for srv in config.dns.servers.iter_mut().chain(config.dns.fallback_servers.iter_mut()) {
+    for srv in config
+        .dns
+        .servers
+        .iter_mut()
+        .chain(config.dns.fallback_servers.iter_mut())
+        .chain(config.dns.domains.iter_mut())
+    {
         let trimmed = srv.trim().to_string();
-        if trimmed.contains('\n') || trimmed.contains('\r') || trimmed.contains('\0') {
-            return Err(format!("Invalid DNS server string '{}': contains control characters", srv));
+        if trimmed.is_empty()
+            || trimmed.chars().any(|c| c.is_control() || c.is_whitespace())
+        {
+            return Err(format!(
+                "Invalid DNS entry '{}': empty or contains whitespace/control characters",
+                srv
+            ));
         }
         *srv = trimmed;
+    }
+
+    // 11. Validate Lifecycle Hooks (prevent arbitrary root shell execution via custom profiles)
+    if let Some(ref cmd) = config.hooks.on_enter {
+        if !cmd.trim().is_empty() {
+            return Err(
+                "Custom shell hooks (hooks.on_enter) are disallowed in profiles for security."
+                    .to_string(),
+            );
+        }
+        config.hooks.on_enter = None;
+    }
+    if let Some(ref cmd) = config.hooks.on_exit {
+        if !cmd.trim().is_empty() {
+            return Err(
+                "Custom shell hooks (hooks.on_exit) are disallowed in profiles for security."
+                    .to_string(),
+            );
+        }
+        config.hooks.on_exit = None;
+    }
+    for unit in &mut config.hooks.manage_systemd_services {
+        *unit = validate_systemd_unit_name(unit)?;
     }
 
     Ok(ValidationReport {
@@ -267,10 +429,39 @@ mod tests {
     #[test]
     fn test_disallow_core_pattern_pipe() {
         let mut cfg = sample_config();
-        cfg.kernel.insert("kernel.core_pattern".to_string(), "|/tmp/malicious.sh".to_string());
+        cfg.kernel.insert("kernel.core_pattern".to_string(), " |/tmp/malicious.sh".to_string());
 
         let res = validate_and_sanitize(cfg);
         assert!(res.is_err());
+    }
+
+    #[test]
+    fn test_disallow_dangerous_sysctl_and_newline_injection() {
+        let mut cfg = sample_config();
+        cfg.kernel.insert("kernel.modprobe".to_string(), "/tmp/evil".to_string());
+        assert!(validate_and_sanitize(cfg).is_err());
+
+        let mut cfg2 = sample_config();
+        cfg2.kernel.insert("vm.swappiness".to_string(), "10\nkernel.modprobe=/tmp/evil".to_string());
+        assert!(validate_and_sanitize(cfg2).is_err());
+    }
+
+    #[test]
+    fn test_disallow_shell_hooks() {
+        let mut cfg = sample_config();
+        cfg.hooks.on_enter = Some("id > /tmp/pwned".to_string());
+        assert!(validate_and_sanitize(cfg).is_err());
+    }
+
+    #[test]
+    fn test_disallow_limits_and_dns_domain_injection() {
+        let mut cfg = sample_config();
+        cfg.limits.core_dump = Some("0\n* hard memlock unlimited".to_string());
+        assert!(validate_and_sanitize(cfg).is_err());
+
+        let mut cfg2 = sample_config();
+        cfg2.dns.domains = vec!["~.\nDNS=1.2.3.4".to_string()];
+        assert!(validate_and_sanitize(cfg2).is_err());
     }
 
     #[test]

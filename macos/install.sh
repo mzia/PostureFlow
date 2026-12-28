@@ -19,7 +19,10 @@ if [ "$EUID" -eq 0 ]; then
 fi
 
 REAL_USER="${SUDO_USER:-$USER}"
-USER_HOME=$(eval echo "~$REAL_USER")
+if [ -n "$REAL_USER" ] && [[ "$REAL_USER" =~ ^[a-zA-Z0-9._-]+$ ]]; then
+    USER_HOME=$(dscl . -read "/Users/$REAL_USER" NFSHomeDirectory 2>/dev/null | awk '{print $2}')
+fi
+USER_HOME="${USER_HOME:-$HOME}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # Auto-detect Xcode toolchain if needed
@@ -37,6 +40,7 @@ find_bin_dir() {
         "$SCRIPT_DIR/.build/out/Products/Release" \
         "$SCRIPT_DIR/.build/release" \
         "$SCRIPT_DIR/.build/arm64-apple-macosx/release" \
+        "$SCRIPT_DIR/.build/x86_64-apple-macosx/release" \
         "$SCRIPT_DIR/dist"; do
         if [ -f "$candidate/postureflow" ]; then
             echo "$candidate"
@@ -46,14 +50,20 @@ find_bin_dir() {
     return 1
 }
 
-BIN_DIR="$(find_bin_dir 2>/dev/null || echo "")"
-
 # 1. Build Swift Package
 echo -e "${YELLOW}[1/4] Building Swift release binaries...${NC}"
 if [ "$IS_ROOT" -eq 1 ]; then
-    sudo -u "$REAL_USER" env DEVELOPER_DIR="${DEVELOPER_DIR:-}" swift build --package-path "$SCRIPT_DIR" -c release || true
+    if [ -n "${DEVELOPER_DIR:-}" ]; then
+        sudo -u "$REAL_USER" env DEVELOPER_DIR="$DEVELOPER_DIR" swift build --package-path "$SCRIPT_DIR" -c release
+    else
+        sudo -u "$REAL_USER" swift build --package-path "$SCRIPT_DIR" -c release
+    fi
 else
-    env DEVELOPER_DIR="${DEVELOPER_DIR:-}" swift build --package-path "$SCRIPT_DIR" -c release || true
+    if [ -n "${DEVELOPER_DIR:-}" ]; then
+        env DEVELOPER_DIR="$DEVELOPER_DIR" swift build --package-path "$SCRIPT_DIR" -c release
+    else
+        swift build --package-path "$SCRIPT_DIR" -c release
+    fi
 fi
 BIN_DIR="$(find_bin_dir 2>/dev/null || echo "")"
 
@@ -69,6 +79,9 @@ mkdir -p "$USER_HOME/.local/bin"
 if [ -f "$BIN_DIR/postureflow" ]; then
     cp -f "$BIN_DIR/postureflow" "$USER_HOME/.local/bin/postureflow"
     chmod 755 "$USER_HOME/.local/bin/postureflow"
+    if [ "$IS_ROOT" -eq 1 ] && [ "$REAL_USER" != "root" ]; then
+        chown -R "$REAL_USER:staff" "$USER_HOME/.local/bin" 2>/dev/null || chown -R "$REAL_USER" "$USER_HOME/.local/bin" 2>/dev/null || true
+    fi
     echo -e "${GREEN}  -> Installed $USER_HOME/.local/bin/postureflow${NC}"
 
     if [ "$IS_ROOT" -eq 1 ] || [ -w "/usr/local/bin" ]; then
@@ -104,7 +117,7 @@ if [ -f "$BIN_DIR/PostureFlowApp" ]; then
 fi
 
 # Also keep user app folder updated if installing as root
-if [ "$IS_ROOT" -eq 1 ] && [ -d "$USER_HOME/Applications" ]; then
+if [ "$IS_ROOT" -eq 1 ] && [ -d "$USER_HOME/Applications" ] && [ -f "$BIN_DIR/PostureFlowApp" ]; then
     mkdir -p "$USER_HOME/Applications/PostureFlow.app/Contents/MacOS"
     cp -f "$BIN_DIR/PostureFlowApp" "$USER_HOME/Applications/PostureFlow.app/Contents/MacOS/PostureFlowApp"
     chmod 755 "$USER_HOME/Applications/PostureFlow.app/Contents/MacOS/PostureFlowApp"
@@ -118,6 +131,9 @@ if [ "$IS_ROOT" -eq 1 ] && [ -d "$USER_HOME/Applications" ]; then
             cp -f "$SCRIPT_DIR/Resources/$icon" "$USER_HOME/Applications/PostureFlow.app/Contents/Resources/$icon"
         fi
     done
+    if [ "$REAL_USER" != "root" ]; then
+        chown -R "$REAL_USER:staff" "$USER_HOME/Applications/PostureFlow.app" 2>/dev/null || chown -R "$REAL_USER" "$USER_HOME/Applications/PostureFlow.app" 2>/dev/null || true
+    fi
 fi
 
 # 4. Privileged Helper Daemon & System Services
@@ -182,8 +198,8 @@ fi
 # 5. Initialize User Configuration
 USER_CONFIG_DIR="$USER_HOME/.config/postureflow"
 mkdir -p "$USER_CONFIG_DIR"
-if [ "$IS_ROOT" -eq 1 ]; then
-    chown -R "$REAL_USER" "$USER_CONFIG_DIR"
+if [ "$IS_ROOT" -eq 1 ] && [ "$REAL_USER" != "root" ]; then
+    chown -R "$REAL_USER:staff" "$USER_CONFIG_DIR" 2>/dev/null || chown -R "$REAL_USER" "$USER_CONFIG_DIR" 2>/dev/null || true
 fi
 
 echo -e "\n${GREEN}==========================================================${NC}"
