@@ -235,25 +235,30 @@ pub fn scan_running_processes_filtered(watched: Option<&HashSet<String>>) -> Has
     {
         let mut procs = HashSet::new();
         let mut buf = [0u8; 32];
+        let mut path_buf = PathBuf::with_capacity(32);
         if let Ok(entries) = fs::read_dir("/proc") {
             for entry in entries.flatten() {
                 let name = entry.file_name();
                 let bytes = name.as_encoded_bytes();
                 if !bytes.is_empty() && bytes.iter().all(|b| b.is_ascii_digit()) {
-                    let comm_path = entry.path().join("comm");
-                    if let Ok(mut file) = fs::File::open(&comm_path) {
+                    path_buf.clear();
+                    path_buf.push("/proc");
+                    path_buf.push(&name);
+                    path_buf.push("comm");
+                    if let Ok(mut file) = fs::File::open(&path_buf) {
                         if let Ok(n) = file.read(&mut buf) {
                             if n > 0 {
+                                // Lowercase in-place on the stack so non-matching PIDs allocate 0 heap bytes
+                                buf[..n].make_ascii_lowercase();
                                 if let Ok(comm_str) = std::str::from_utf8(&buf[..n]) {
                                     let trimmed = comm_str.trim();
                                     if !trimmed.is_empty() {
-                                        let clean = trimmed.to_ascii_lowercase();
                                         if let Some(w) = watched {
-                                            if w.contains(&clean) {
-                                                procs.insert(clean);
+                                            if w.contains(trimmed) {
+                                                procs.insert(trimmed.to_string());
                                             }
                                         } else {
-                                            procs.insert(clean);
+                                            procs.insert(trimmed.to_string());
                                         }
                                     }
                                 }
@@ -267,19 +272,36 @@ pub fn scan_running_processes_filtered(watched: Option<&HashSet<String>>) -> Has
     }
 }
 
-/// Evaluates triggers using zero-allocation process filtering
-pub fn evaluate_triggers_fast(config: &TriggersConfig) -> Option<MatchedTrigger> {
-    if !config.enabled {
-        return None;
-    }
+/// Builds a pre-lowercased set of watched process names (cache across monitor ticks).
+pub fn build_watched_set(config: &TriggersConfig) -> HashSet<String> {
     let mut watched = HashSet::with_capacity(config.rules.iter().map(|r| r.process_names.len()).sum());
     for rule in &config.rules {
         for p in &rule.process_names {
             watched.insert(p.to_ascii_lowercase());
         }
     }
-    let running = scan_running_processes_filtered(Some(&watched));
+    watched
+}
+
+/// Evaluates triggers using a precomputed watched set (zero heap allocations per non-matching PID).
+pub fn evaluate_triggers_with_watched(
+    config: &TriggersConfig,
+    watched: &HashSet<String>,
+) -> Option<MatchedTrigger> {
+    if !config.enabled || watched.is_empty() {
+        return None;
+    }
+    let running = scan_running_processes_filtered(Some(watched));
     evaluate_triggers(config, &running)
+}
+
+/// Evaluates triggers using zero-allocation process filtering
+pub fn evaluate_triggers_fast(config: &TriggersConfig) -> Option<MatchedTrigger> {
+    if !config.enabled {
+        return None;
+    }
+    let watched = build_watched_set(config);
+    evaluate_triggers_with_watched(config, &watched)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -329,17 +351,7 @@ pub struct TriggerSession {
 }
 
 pub fn read_sysctl_value(key: &str) -> Option<String> {
-    Command::new("sysctl")
-        .args(["-n", key])
-        .output()
-        .ok()
-        .and_then(|out| {
-            if out.status.success() {
-                Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
-            } else {
-                None
-            }
-        })
+    crate::system::read_sysctl_fast(key)
 }
 
 pub fn apply_sysctl_override(key: &str, val: &str) -> Result<(), String> {

@@ -90,19 +90,13 @@ pub fn save_hardware_config(
 pub async fn run_hardware_defense_monitor(shutdown: Arc<AtomicBool>) {
     println!("[+] Hardware Defense & Physical Token background monitor activated.");
 
-    let mut was_yubikey_present = yubikey::is_yubikey_present(None);
-    let mut consecutive_out_of_range: u32 = 0;
-    let mut proximity_locked = false;
-    let mut baseline_accel: Option<motion::AccelVector> = None;
-    let mut sentry_triggered = false;
-
     // Spawn honeypot listeners if configured
-    let config = load_hardware_config();
-    if config.honeypot.enabled {
-        for port in &config.honeypot.trap_ports {
+    let initial_cfg = load_hardware_config();
+    if initial_cfg.honeypot.enabled {
+        for port in &initial_cfg.honeypot.trap_ports {
             let p = *port;
-            let auto_block = config.honeypot.auto_block_offender;
-            let notify = config.honeypot.notify_on_intrusion;
+            let auto_block = initial_cfg.honeypot.auto_block_offender;
+            let notify = initial_cfg.honeypot.notify_on_intrusion;
             let s = Arc::clone(&shutdown);
             tokio::spawn(async move {
                 honeypot::run_port_trap_listener(p, auto_block, notify, s).await;
@@ -110,103 +104,157 @@ pub async fn run_hardware_defense_monitor(shutdown: Arc<AtomicBool>) {
         }
     }
 
+    struct MonitorState {
+        was_yubikey_present: bool,
+        consecutive_out_of_range: u32,
+        proximity_locked: bool,
+        baseline_accel: Option<motion::AccelVector>,
+        sentry_triggered: bool,
+        cached_cfg: HardwareDefenseConfig,
+        last_sys_mtime: Option<std::time::SystemTime>,
+        last_user_mtime: Option<std::time::SystemTime>,
+    }
+
+    let initial_present = yubikey::is_yubikey_present(initial_cfg.yubikey.target_serial.as_deref());
+    let mut state = MonitorState {
+        was_yubikey_present: initial_present,
+        consecutive_out_of_range: 0,
+        proximity_locked: false,
+        baseline_accel: None,
+        sentry_triggered: false,
+        cached_cfg: initial_cfg,
+        last_sys_mtime: std::fs::metadata(SYSTEM_HARDWARE_CONFIG).and_then(|m| m.modified()).ok(),
+        last_user_mtime: std::fs::metadata(user_hardware_config_path()).and_then(|m| m.modified()).ok(),
+    };
+
     while !shutdown.load(Ordering::Relaxed) {
-        let cfg = load_hardware_config();
-        let current_profile = crate::system::get_active_profile();
-
-        // 1. YubiKey Hardware Presence Tethering Check
-        if cfg.yubikey.enabled {
-            let is_present = yubikey::is_yubikey_present(cfg.yubikey.target_serial.as_deref());
-            if let Some(action) = yubikey::evaluate_tether_transition(
-                was_yubikey_present,
-                is_present,
-                &cfg.yubikey,
-                &current_profile,
-            ) {
-                yubikey::execute_tether_action(action);
+        // Offload blocking USB/Bluetooth/sysfs/subprocess work off the Tokio async worker
+        let tick_result = tokio::task::spawn_blocking(move || {
+            let sys_mtime = std::fs::metadata(SYSTEM_HARDWARE_CONFIG).and_then(|m| m.modified()).ok();
+            let user_mtime = std::fs::metadata(user_hardware_config_path()).and_then(|m| m.modified()).ok();
+            if sys_mtime != state.last_sys_mtime || user_mtime != state.last_user_mtime {
+                state.cached_cfg = load_hardware_config();
+                state.last_sys_mtime = sys_mtime;
+                state.last_user_mtime = user_mtime;
             }
-            was_yubikey_present = is_present;
-        }
 
-        // 2. Bluetooth RSSI Walk-Away Proximity Check
-        if cfg.proximity.enabled && cfg.proximity.target_device_mac.is_some() {
-            let target_mac = cfg.proximity.target_device_mac.as_deref().unwrap();
-            let rssi = proximity::query_device_rssi(target_mac);
-            let (action, new_count, new_locked) = proximity::evaluate_proximity_transition(
-                rssi,
-                consecutive_out_of_range,
-                &cfg.proximity,
-                &current_profile,
-                proximity_locked,
-            );
-            consecutive_out_of_range = new_count;
-            proximity_locked = new_locked;
+            let cfg = &state.cached_cfg;
+            let current_profile = crate::system::get_active_profile();
 
-            if let Some(act) = action {
-                match act {
-                    proximity::ProximityAction::LockAndDemote { lock_profile } => {
-                        eprintln!(
-                            "[!] 🛰️ Walk-Away detected: Bluetooth signal lost. Locking session & engaging [{}]...",
-                            lock_profile.to_uppercase()
-                        );
-                        let _ = crate::system::lock_desktop_session();
-                        let _ = crate::system::apply_profile_by_id(&lock_profile);
-                        let _ = crate::system::execute(
-                            "notify-send",
-                            &[
-                                "-u",
-                                "critical",
-                                "PostureFlow Walk-Away Security",
-                                &format!("🛰️ Bluetooth device out of range: Locked session and engaged {} posture.", lock_profile.to_uppercase()),
-                            ],
-                        );
-                    }
-                    proximity::ProximityAction::Restore { restore_profile } => {
-                        println!(
-                            "[+] 🛰️ Bluetooth proximity re-acquired. Restoring [{}] profile...",
-                            restore_profile.to_uppercase()
-                        );
-                        let _ = crate::system::apply_profile_by_id(&restore_profile);
-                        let _ = crate::system::execute(
-                            "notify-send",
-                            &[
-                                "-u",
-                                "normal",
-                                "PostureFlow Walk-Away Security",
-                                &format!("🛰️ Bluetooth device in range: Restored {} posture.", restore_profile.to_uppercase()),
-                            ],
-                        );
-                    }
+            // 1. YubiKey Hardware Presence Tethering Check
+            if cfg.yubikey.enabled {
+                let is_present = yubikey::is_yubikey_present(cfg.yubikey.target_serial.as_deref());
+                if let Some(action) = yubikey::evaluate_tether_transition(
+                    state.was_yubikey_present,
+                    is_present,
+                    &cfg.yubikey,
+                    &current_profile,
+                ) {
+                    yubikey::execute_tether_action(action);
                 }
+                state.was_yubikey_present = is_present;
             }
-        }
 
-        // 3. Accelerometer Anti-Theft Motion Sentry
-        let mut motion_cfg = cfg.motion.clone();
-        if motion_cfg.auto_arm_on_travel && current_profile == "travel" && motion_cfg.enabled {
-            motion_cfg.armed = true;
-        }
+            // 2. Bluetooth RSSI Walk-Away Proximity Check
+            if cfg.proximity.enabled {
+                if let Some(target_mac) = cfg.proximity.target_device_mac.as_deref() {
+                    let rssi = proximity::query_device_rssi(target_mac);
+                    let (action, new_count, new_locked) = proximity::evaluate_proximity_transition(
+                        rssi,
+                        state.consecutive_out_of_range,
+                        &cfg.proximity,
+                        &current_profile,
+                        state.proximity_locked,
+                    );
+                    state.consecutive_out_of_range = new_count;
+                    state.proximity_locked = new_locked;
 
-        if motion_cfg.enabled && motion_cfg.armed {
-            if let Some(current_vector) = motion::read_accelerometer_vector() {
-                if let Some(baseline) = baseline_accel {
-                    if !sentry_triggered {
-                        if let Some(action) = motion::evaluate_motion_transition(current_vector, baseline, &motion_cfg) {
-                            motion::execute_motion_action(action, &motion_cfg);
-                            sentry_triggered = true;
+                    if let Some(act) = action {
+                        match act {
+                            proximity::ProximityAction::LockAndDemote { lock_profile } => {
+                                eprintln!(
+                                    "[!] 🛰️ Walk-Away detected: Bluetooth signal lost. Locking session & engaging [{}]...",
+                                    lock_profile.to_uppercase()
+                                );
+                                let _ = crate::system::lock_desktop_session();
+                                let _ = crate::system::apply_profile_by_id(&lock_profile);
+                                let _ = crate::system::execute(
+                                    "notify-send",
+                                    &[
+                                        "-u",
+                                        "critical",
+                                        "PostureFlow Walk-Away Security",
+                                        &format!(
+                                            "🛰️ Bluetooth device out of range: Locked session and engaged {} posture.",
+                                            lock_profile.to_uppercase()
+                                        ),
+                                    ],
+                                );
+                            }
+                            proximity::ProximityAction::Restore { restore_profile } => {
+                                println!(
+                                    "[+] 🛰️ Bluetooth proximity re-acquired. Restoring [{}] profile...",
+                                    restore_profile.to_uppercase()
+                                );
+                                let _ = crate::system::apply_profile_by_id(&restore_profile);
+                                let _ = crate::system::execute(
+                                    "notify-send",
+                                    &[
+                                        "-u",
+                                        "normal",
+                                        "PostureFlow Walk-Away Security",
+                                        &format!(
+                                            "🛰️ Bluetooth device in range: Restored {} posture.",
+                                            restore_profile.to_uppercase()
+                                        ),
+                                    ],
+                                );
+                            }
                         }
                     }
-                } else {
-                    baseline_accel = Some(current_vector);
-                    println!(
-                        "[+] 📳 Motion Sentry ARMED. Calibrated baseline: [{}, {}, {}]",
-                        current_vector.x, current_vector.y, current_vector.z
-                    );
                 }
             }
-        } else if baseline_accel.is_some() {
-            baseline_accel = None;
-            sentry_triggered = false;
+
+            // 3. Accelerometer Anti-Theft Motion Sentry
+            let mut motion_cfg = cfg.motion.clone();
+            if motion_cfg.auto_arm_on_travel && current_profile == "travel" && motion_cfg.enabled {
+                motion_cfg.armed = true;
+            }
+
+            if motion_cfg.enabled && motion_cfg.armed {
+                if let Some(current_vector) = motion::read_accelerometer_vector() {
+                    if let Some(baseline) = state.baseline_accel {
+                        if !state.sentry_triggered {
+                            if let Some(action) =
+                                motion::evaluate_motion_transition(current_vector, baseline, &motion_cfg)
+                            {
+                                motion::execute_motion_action(action, &motion_cfg);
+                                state.sentry_triggered = true;
+                            }
+                        }
+                    } else {
+                        state.baseline_accel = Some(current_vector);
+                        println!(
+                            "[+] 📳 Motion Sentry ARMED. Calibrated baseline: [{}, {}, {}]",
+                            current_vector.x, current_vector.y, current_vector.z
+                        );
+                    }
+                }
+            } else if state.baseline_accel.is_some() {
+                state.baseline_accel = None;
+                state.sentry_triggered = false;
+            }
+
+            state
+        })
+        .await;
+
+        match tick_result {
+            Ok(updated_state) => state = updated_state,
+            Err(e) => {
+                eprintln!("[-] Hardware defense monitor worker panicked: {}", e);
+                break;
+            }
         }
 
         tokio::time::sleep(tokio::time::Duration::from_millis(1500)).await;

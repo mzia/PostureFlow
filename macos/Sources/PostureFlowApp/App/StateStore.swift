@@ -70,12 +70,8 @@ public final class PostureStateStore: ObservableObject {
         self.circadianEnabled = loadedConfig.circadianEnabled
         self.hardwareDefense = loadedConfig.hardwareDefense
 
-        self.sensorPrivacyReport = SensorPrivacyController.getReport()
+        // Initialize with lightweight defaults so @MainActor init() never blocks on subprocesses
         self.recentHoneypotIncidents = HoneypotLedger.loadRecentIncidents()
-        self.connectedYubikeys = YubikeyDetector.detectYubikeys()
-        self.dnsStatusReport = EncryptedDNSManager.evaluateDNSStatus(mode: loadedConfig.activeProfile, config: loadedConfig.encryptedDNS)
-
-        // Initialize score baseline
         self.postureScore = PostureScore(
             mode: loadedConfig.activeProfile,
             isFirewallActive: true,
@@ -83,7 +79,7 @@ public final class PostureStateStore: ObservableObject {
             isVPNActive: false,
             openPortCount: 0,
             isLowPowerMode: loadedConfig.activeProfile.enablesLowPowerMode,
-            isHardwareTetherActive: loadedConfig.hardwareDefense.yubikey.enabled && !YubikeyDetector.detectYubikeys().isEmpty,
+            isHardwareTetherActive: false,
             isHoneypotActive: loadedConfig.hardwareDefense.honeypot.enabled,
             isSensorPrivacyActive: SensorPrivacyController.isEmergencyKillActive(),
             isProximityLockActive: loadedConfig.hardwareDefense.proximity.enabled,
@@ -94,8 +90,25 @@ public final class PostureStateStore: ObservableObject {
 
         setupEngines()
         Task<Void, Never> {
+            await loadInitialHardwareTelemetry()
             await syncWithDaemon()
         }
+    }
+
+    /// Runs initial hardware/sensor/DNS subprocess probes once off @MainActor
+    private func loadInitialHardwareTelemetry() async {
+        let mode = self.currentMode
+        let dnsConfig = self.config.encryptedDNS
+        let (sensors, yubikeys, dns) = await Task.detached(priority: .utility) {
+            let s = SensorPrivacyController.getReport()
+            let y = YubikeyDetector.detectYubikeys()
+            let d = EncryptedDNSManager.evaluateDNSStatus(mode: mode, config: dnsConfig)
+            return (s, y, d)
+        }.value
+        self.sensorPrivacyReport = sensors
+        self.connectedYubikeys = yubikeys
+        self.dnsStatusReport = dns
+        self.recalculateScore()
     }
 
     /// Connects background engines and monitors
@@ -254,33 +267,53 @@ public final class PostureStateStore: ObservableObject {
 
     public func engageEmergencyKillSwitch() async {
         _ = try? await xpcClient.emergencyKillSensors()
-        _ = SensorPrivacyController.emergencyKillAllSensors()
-        self.sensorPrivacyReport = SensorPrivacyController.getReport()
+        let report = await Task.detached(priority: .userInitiated) {
+            _ = SensorPrivacyController.emergencyKillAllSensors()
+            return SensorPrivacyController.getReport()
+        }.value
+        self.sensorPrivacyReport = report
         self.statusMessage = "🚨 Emergency Sensor Kill Switch Engaged!"
         recalculateScore()
     }
 
     public func restoreSensors() async {
         _ = try? await xpcClient.restoreSensors()
-        _ = SensorPrivacyController.restoreAllSensors()
-        self.sensorPrivacyReport = SensorPrivacyController.getReport()
+        let report = await Task.detached(priority: .userInitiated) {
+            _ = SensorPrivacyController.restoreAllSensors()
+            return SensorPrivacyController.getReport()
+        }.value
+        self.sensorPrivacyReport = report
         self.statusMessage = "Sensors restored to standard profile"
         recalculateScore()
     }
 
     public func toggleMicrophoneMute() {
         let currentlyMuted = sensorPrivacyReport.microphoneMuted
-        _ = SensorPrivacyController.setMicrophoneMuted(!currentlyMuted)
-        self.sensorPrivacyReport = SensorPrivacyController.getReport()
-        self.statusMessage = currentlyMuted ? "Microphone active" : "Microphone muted"
-        recalculateScore()
+        Task<Void, Never> {
+            let report = await Task.detached(priority: .userInitiated) {
+                _ = SensorPrivacyController.setMicrophoneMuted(!currentlyMuted)
+                return SensorPrivacyController.getReport()
+            }.value
+            self.sensorPrivacyReport = report
+            self.statusMessage = currentlyMuted ? "Microphone active" : "Microphone muted"
+            self.recalculateScore()
+        }
     }
 
     public func refreshHardwareStatus() {
-        self.connectedYubikeys = YubikeyDetector.detectYubikeys()
-        self.sensorPrivacyReport = SensorPrivacyController.getReport()
-        self.recentHoneypotIncidents = HoneypotLedger.loadRecentIncidents()
-        recalculateScore()
+        Task<Void, Never> {
+            let (keys, sensors, incidents) = await Task.detached(priority: .utility) {
+                (
+                    YubikeyDetector.detectYubikeys(),
+                    SensorPrivacyController.getReport(),
+                    HoneypotLedger.loadRecentIncidents()
+                )
+            }.value
+            self.connectedYubikeys = keys
+            self.sensorPrivacyReport = sensors
+            self.recentHoneypotIncidents = incidents
+            self.recalculateScore()
+        }
     }
 
     /// Queries the privileged helper daemon to synchronize live state
@@ -306,18 +339,23 @@ public final class PostureStateStore: ObservableObject {
         saveConfig()
         updateHoneypotEngine()
 
-        // Handle Posture-Aware Credential Cloaking
-        self.credentialCloakStatus = CredentialCloakEngine.handlePostureChange(
-            from: previousMode,
-            to: mode,
-            config: config.credentialCloaking
-        )
-
-        // Evaluate Profile-Aware Encrypted DNS
-        self.dnsStatusReport = EncryptedDNSManager.evaluateDNSStatus(
-            mode: mode,
-            config: config.encryptedDNS
-        )
+        // Handle Posture-Aware Credential Cloaking & Encrypted DNS evaluation off @MainActor
+        let cloakCfg = config.credentialCloaking
+        let dnsCfg = config.encryptedDNS
+        let (cloakStatus, dnsReport) = await Task.detached(priority: .userInitiated) {
+            let c = CredentialCloakEngine.handlePostureChange(
+                from: previousMode,
+                to: mode,
+                config: cloakCfg
+            )
+            let d = EncryptedDNSManager.evaluateDNSStatus(
+                mode: mode,
+                config: dnsCfg
+            )
+            return (c, d)
+        }.value
+        self.credentialCloakStatus = cloakStatus
+        self.dnsStatusReport = dnsReport
 
         recalculateScore()
 

@@ -1,5 +1,6 @@
 import Foundation
 import IOKit.ps
+import PostureFlowShared
 
 /// Manages macOS power profiles, Low Power Mode, display sleep timeouts, and battery telemetry.
 public final class PowerManager {
@@ -31,8 +32,11 @@ public final class PowerManager {
 
     /// Queries whether Low Power Mode is currently active
     public func isLowPowerModeActive() -> Bool {
+        if ProcessInfo.processInfo.isLowPowerModeEnabled {
+            return true
+        }
         let result = executeCommand("/usr/bin/pmset", arguments: ["-g", "custom"])
-        return result.output.contains("lowpowermode         1")
+        return result.output.range(of: #"lowpowermode\s+1"#, options: .regularExpression) != nil
     }
 
     /// Returns the active battery percentage (0-100) and whether the device is on AC power
@@ -65,22 +69,8 @@ public final class PowerManager {
     }
 
     private func executeCommand(_ binary: String, arguments: [String]) -> (exitCode: Int32, output: String) {
-        let task = Process()
-        task.executableURL = URL(fileURLWithPath: binary)
-        task.arguments = arguments
-
-        let pipe = Pipe()
-        task.standardOutput = pipe
-        task.standardError = pipe
-
-        do {
-            try task.run()
-            task.waitUntilExit()
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            let output = String(data: data, encoding: .utf8) ?? ""
-            return (task.terminationStatus, output)
-        } catch {
-            return (-1, error.localizedDescription)
-        }
+        let result = ProcessRunner.run(binary, arguments: arguments, captureStdout: true, captureStderr: true)
+        let combined = result.stdout.isEmpty ? result.stderr : result.stdout
+        return (result.exitCode, combined)
     }
 }

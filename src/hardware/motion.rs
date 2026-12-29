@@ -4,6 +4,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use std::sync::OnceLock;
+
+static CACHED_ACCEL_DEVICE: OnceLock<Option<PathBuf>> = OnceLock::new();
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct AccelVector {
     pub x: i32,
@@ -13,9 +17,9 @@ pub struct AccelVector {
 
 impl AccelVector {
     pub fn distance_to(&self, other: &Self) -> u32 {
-        let dx = (self.x - other.x) as f64;
-        let dy = (self.y - other.y) as f64;
-        let dz = (self.z - other.z) as f64;
+        let dx = (self.x as f64) - (other.x as f64);
+        let dy = (self.y as f64) - (other.y as f64);
+        let dz = (self.z as f64) - (other.z as f64);
         (dx * dx + dy * dy + dz * dz).sqrt().round() as u32
     }
 }
@@ -73,35 +77,40 @@ pub enum MotionAction {
     },
 }
 
-/// Find the primary IIO accelerometer sysfs path
+/// Find the primary IIO accelerometer sysfs path (cached after first scan)
 pub fn find_accelerometer_device() -> Option<PathBuf> {
-    let iio_dir = Path::new("/sys/bus/iio/devices");
-    if !iio_dir.exists() {
-        return None;
-    }
-
-    if let Ok(entries) = fs::read_dir(iio_dir) {
-        let mut candidates = Vec::new();
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.join("in_accel_x_raw").exists() {
-                // If it has "name", check for cros-ec-accel or accel
-                let name = fs::read_to_string(path.join("name")).unwrap_or_default();
-                candidates.push((path, name));
+    CACHED_ACCEL_DEVICE
+        .get_or_init(|| {
+            let iio_dir = Path::new("/sys/bus/iio/devices");
+            if !iio_dir.exists() {
+                return None;
             }
-        }
 
-        // Prioritize base sensor or cros-ec-accel
-        if let Some((best, _)) = candidates.iter().find(|(_, name)| name.contains("accel")) {
-            return Some(best.clone());
-        }
+            if let Ok(entries) = fs::read_dir(iio_dir) {
+                let mut candidates = Vec::new();
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if path.join("in_accel_x_raw").exists() {
+                        let name = fs::read_to_string(path.join("name")).unwrap_or_default();
+                        candidates.push((path, name));
+                    }
+                }
 
-        if let Some((first, _)) = candidates.first() {
-            return Some(first.clone());
-        }
-    }
+                // Deterministic ordering across reboots
+                candidates.sort_by(|a, b| a.0.cmp(&b.0));
 
-    None
+                if let Some((best, _)) = candidates.iter().find(|(_, name)| name.contains("accel")) {
+                    return Some(best.clone());
+                }
+
+                if let Some((first, _)) = candidates.first() {
+                    return Some(first.clone());
+                }
+            }
+
+            None
+        })
+        .clone()
 }
 
 /// Read current raw 3-axis accelerometer vector

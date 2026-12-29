@@ -16,12 +16,12 @@ public final class HoneypotEngine: @unchecked Sendable {
         currentMode: PostureMode,
         onIncident: @escaping @Sendable (HoneypotIncident) -> Void
     ) {
-        self.onIncident = onIncident
         queue.async { [weak self] in
             guard let self = self else { return }
+            self.onIncident = onIncident
 
             guard config.enabled && config.activeInProfiles.contains(currentMode) else {
-                self.stopAll()
+                self.stopAllLocked()
                 return
             }
 
@@ -36,17 +36,21 @@ public final class HoneypotEngine: @unchecked Sendable {
 
             // Start listeners on new desired ports
             for port in desiredPorts.subtracting(currentPorts) {
-                self.startListener(port: port, config: config)
+                self.startListenerLocked(port: port, config: config)
             }
         }
     }
 
-    private func startListener(port: Int, config: HoneypotConfig) {
-        guard let nwPort = NWEndpoint.Port(rawValue: UInt16(port)) else { return }
+    private func startListenerLocked(port: Int, config: HoneypotConfig) {
+        guard let rawPort = UInt16(exactly: port),
+              rawPort > 0,
+              let nwPort = NWEndpoint.Port(rawValue: rawPort) else {
+            NSLog("[HoneypotEngine] Ignoring out-of-range trap port: %d", port)
+            return
+        }
 
         let tcpOptions = NWProtocolTCP.Options()
         let params = NWParameters(tls: nil, tcp: tcpOptions)
-        // Allow listening on local interfaces
         params.allowLocalEndpointReuse = true
 
         do {
@@ -110,6 +114,12 @@ public final class HoneypotEngine: @unchecked Sendable {
     }
 
     public func stopAll() {
+        queue.async { [weak self] in
+            self?.stopAllLocked()
+        }
+    }
+
+    private func stopAllLocked() {
         for (_, listener) in listeners {
             listener.cancel()
         }
@@ -118,6 +128,9 @@ public final class HoneypotEngine: @unchecked Sendable {
     }
 
     deinit {
-        stopAll()
+        for (_, listener) in listeners {
+            listener.cancel()
+        }
+        listeners.removeAll()
     }
 }

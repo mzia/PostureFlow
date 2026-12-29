@@ -11,6 +11,7 @@ pub const POLKIT_ACTION_ADMIN: &str = "io.github.mzia.PostureFlow.admin";
 #[derive(Clone)]
 pub struct PostureFlowService {
     active_profile: Arc<Mutex<String>>,
+    apply_lock: Arc<Mutex<()>>,
     enforce_polkit: bool,
 }
 
@@ -23,6 +24,7 @@ impl PostureFlowService {
         let current = system::get_active_profile();
         Self {
             active_profile: Arc::new(Mutex::new(current)),
+            apply_lock: Arc::new(Mutex::new(())),
             enforce_polkit,
         }
     }
@@ -34,6 +36,42 @@ impl PostureFlowService {
     pub async fn set_active_profile_str(&self, id: &str) {
         let mut cur = self.active_profile.lock().await;
         *cur = id.to_string();
+    }
+
+    /// Serializes posture switches across D-Bus and background monitors while running
+    /// blocking firewall/sysctl work off the Tokio executor via `spawn_blocking`.
+    pub async fn apply_profile_serialized(&self, target_id: &str) -> Result<(), String> {
+        let _guard = self.apply_lock.lock().await;
+        let target_owned = target_id.trim().to_lowercase();
+        let target_bg = target_owned.clone();
+        tokio::task::spawn_blocking(move || system::apply_profile_by_id(&target_bg))
+            .await
+            .map_err(|e| format!("Profile worker panicked: {}", e))??;
+
+        let mut cur = self.active_profile.lock().await;
+        *cur = target_owned;
+        Ok(())
+    }
+
+    /// Serializes factory resets off the Tokio executor.
+    pub async fn reset_to_defaults_serialized(&self) -> Result<(), String> {
+        let _guard = self.apply_lock.lock().await;
+        tokio::task::spawn_blocking(system::reset_to_defaults)
+            .await
+            .map_err(|e| format!("Reset worker panicked: {}", e))??;
+
+        let mut cur = self.active_profile.lock().await;
+        *cur = "default".to_string();
+        Ok(())
+    }
+
+    /// Serializes firewall port blocks off the Tokio executor.
+    pub async fn block_port_serialized(&self, port: u16, proto: &str) -> Result<(), String> {
+        let _guard = self.apply_lock.lock().await;
+        let proto_owned = proto.to_string();
+        tokio::task::spawn_blocking(move || system::block_port(port, &proto_owned))
+            .await
+            .map_err(|e| format!("Block port worker panicked: {}", e))?
     }
 }
 
@@ -56,11 +94,9 @@ impl PostureFlowService {
         check_posture_auth(conn, hdr.sender(), POLKIT_ACTION_SET_PROFILE, self.enforce_polkit).await?;
 
         let target_id = profile.trim().to_lowercase();
-        system::apply_profile_by_id(&target_id)
+        self.apply_profile_serialized(&target_id)
+            .await
             .map_err(|e| fdo::Error::Failed(format!("Failed to apply profile: {}", e)))?;
-
-        let mut current = self.active_profile.lock().await;
-        *current = target_id.clone();
 
         // Emit ProfileChanged signal
         Self::profile_changed(&ctxt, &target_id)
@@ -142,7 +178,9 @@ impl PostureFlowService {
 
     /// Returns the live system status report
     async fn get_status(&self) -> String {
-        system::get_status_report()
+        tokio::task::spawn_blocking(system::get_status_report)
+            .await
+            .unwrap_or_else(|_| "Status unavailable".to_string())
     }
 
     /// Resets firewall and sysctl to factory Pop!_OS defaults
@@ -154,11 +192,9 @@ impl PostureFlowService {
     ) -> fdo::Result<()> {
         check_posture_auth(conn, hdr.sender(), POLKIT_ACTION_ADMIN, self.enforce_polkit).await?;
 
-        system::reset_to_defaults()
-            .map_err(|e| fdo::Error::Failed(e))?;
-
-        let mut current = self.active_profile.lock().await;
-        *current = "default".to_string();
+        self.reset_to_defaults_serialized()
+            .await
+            .map_err(fdo::Error::Failed)?;
 
         let _ = Self::profile_changed(&ctxt, "default").await;
         Ok(())
@@ -166,7 +202,9 @@ impl PostureFlowService {
 
     /// Calculates and returns the real-time Posture Score (0-100) and JSON report
     async fn get_posture_score(&self) -> fdo::Result<(i32, String)> {
-        let report = crate::inspector::PostureScoreReport::compute();
+        let report = tokio::task::spawn_blocking(crate::inspector::PostureScoreReport::compute)
+            .await
+            .map_err(|e| fdo::Error::Failed(format!("Score worker error: {}", e)))?;
         let json = serde_json::to_string(&report)
             .map_err(|e| fdo::Error::Failed(format!("Serialization error: {}", e)))?;
         Ok((report.total_score as i32, json))
@@ -174,7 +212,9 @@ impl PostureFlowService {
 
     /// Returns all listening sockets with process and exposure metadata (JSON string)
     async fn get_listening_ports(&self) -> fdo::Result<String> {
-        let ports = crate::inspector::ports::scan_listening_ports();
+        let ports = tokio::task::spawn_blocking(crate::inspector::ports::scan_listening_ports)
+            .await
+            .map_err(|e| fdo::Error::Failed(format!("Port scan worker error: {}", e)))?;
         serde_json::to_string(&ports)
             .map_err(|e| fdo::Error::Failed(format!("Serialization error: {}", e)))
     }
@@ -188,17 +228,22 @@ impl PostureFlowService {
         proto: String,
     ) -> fdo::Result<()> {
         check_posture_auth(conn, hdr.sender(), POLKIT_ACTION_ADMIN, self.enforce_polkit).await?;
-        system::block_port(port, &proto)
-            .map_err(|e| fdo::Error::Failed(e))
+        self.block_port_serialized(port, &proto)
+            .await
+            .map_err(fdo::Error::Failed)
     }
 
     /// Returns the active Auto-Flow status: (enabled, current_network, matched_profile)
     async fn get_auto_flow_status(&self) -> fdo::Result<(bool, String, String)> {
-        let cfg = crate::autoflow::load_autoflow_config();
-        let net = crate::autoflow::detect_active_networks();
-        let net_desc = net.current_ssid.clone().unwrap_or_else(|| net.primary_type.clone());
-        let matched = crate::autoflow::evaluate_posture(&cfg, &net).unwrap_or_else(|| "none".to_string());
-        Ok((cfg.enabled, net_desc, matched))
+        tokio::task::spawn_blocking(|| {
+            let cfg = crate::autoflow::load_autoflow_config();
+            let net = crate::autoflow::detect_active_networks();
+            let net_desc = net.current_ssid.clone().unwrap_or_else(|| net.primary_type.clone());
+            let matched = crate::autoflow::evaluate_posture(&cfg, &net).unwrap_or_else(|| "none".to_string());
+            (cfg.enabled, net_desc, matched)
+        })
+        .await
+        .map_err(|e| fdo::Error::Failed(format!("Auto-Flow worker error: {}", e)))
     }
 
     /// Toggles Auto-Flow master switch: requires Polkit authorization
@@ -368,8 +413,10 @@ impl PostureFlowService {
         #[zbus(header)] hdr: zbus::message::Header<'_>,
     ) -> fdo::Result<()> {
         check_posture_auth(conn, hdr.sender(), POLKIT_ACTION_SET_PROFILE, self.enforce_polkit).await?;
-        crate::hardware::sensors::emergency_kill_all_sensors()
-            .map_err(|e| fdo::Error::Failed(e))
+        tokio::task::spawn_blocking(crate::hardware::sensors::emergency_kill_all_sensors)
+            .await
+            .map_err(|e| fdo::Error::Failed(format!("Sensor worker error: {}", e)))?
+            .map_err(fdo::Error::Failed)
     }
 
     /// Restores camera, microphone, and geolocation sensors
@@ -379,8 +426,10 @@ impl PostureFlowService {
         #[zbus(header)] hdr: zbus::message::Header<'_>,
     ) -> fdo::Result<()> {
         check_posture_auth(conn, hdr.sender(), POLKIT_ACTION_SET_PROFILE, self.enforce_polkit).await?;
-        crate::hardware::sensors::restore_all_sensors()
-            .map_err(|e| fdo::Error::Failed(e))
+        tokio::task::spawn_blocking(crate::hardware::sensors::restore_all_sensors)
+            .await
+            .map_err(|e| fdo::Error::Failed(format!("Sensor worker error: {}", e)))?
+            .map_err(fdo::Error::Failed)
     }
 
     /// Returns live sensor privacy report as JSON

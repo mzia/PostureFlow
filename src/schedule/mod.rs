@@ -236,7 +236,7 @@ pub fn get_current_local_time() -> LocalTime {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct BatteryInfo {
     pub capacity_percent: Option<u32>,
     pub status: String,

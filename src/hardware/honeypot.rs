@@ -1,12 +1,15 @@
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::fs;
-use std::path::Path;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const HONEYPOT_INCIDENTS_PATH: &str = "/run/postureflow_honeypot_incidents.json";
 pub const HONEYPOT_FALLBACK_PATH: &str = "/tmp/postureflow_honeypot_incidents.json";
+
+static INCIDENT_FILE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct HoneypotIncident {
@@ -52,18 +55,31 @@ impl Default for HoneypotConfig {
     }
 }
 
-pub fn get_incidents_file_path() -> &'static Path {
-    if Path::new("/run").exists() {
-        Path::new(HONEYPOT_INCIDENTS_PATH)
+/// Resolves the honeypot incidents file path safely, avoiding `/tmp` when running as root.
+pub fn get_incidents_file_path() -> PathBuf {
+    if std::path::Path::new("/run").is_dir() && crate::system::is_privileged() {
+        return PathBuf::from(HONEYPOT_INCIDENTS_PATH);
+    }
+    if std::path::Path::new(HONEYPOT_INCIDENTS_PATH).exists() {
+        return PathBuf::from(HONEYPOT_INCIDENTS_PATH);
+    }
+    if let Ok(dir) = std::env::var("XDG_RUNTIME_DIR") {
+        let p = PathBuf::from(dir);
+        if p.is_dir() {
+            return p.join("postureflow_honeypot_incidents.json");
+        }
+    }
+    if crate::system::is_privileged() {
+        PathBuf::from(HONEYPOT_INCIDENTS_PATH)
     } else {
-        Path::new(HONEYPOT_FALLBACK_PATH)
+        PathBuf::from(HONEYPOT_FALLBACK_PATH)
     }
 }
 
 /// Load recent honeypot intrusion incidents
 pub fn load_recent_incidents() -> Vec<HoneypotIncident> {
     let path = get_incidents_file_path();
-    if let Ok(data) = fs::read_to_string(path) {
+    if let Ok(data) = fs::read_to_string(&path) {
         if let Ok(list) = serde_json::from_str::<Vec<HoneypotIncident>>(&data) {
             return list;
         }
@@ -71,9 +87,17 @@ pub fn load_recent_incidents() -> Vec<HoneypotIncident> {
     Vec::new()
 }
 
-/// Record a detected intrusion incident
+/// Record a detected intrusion incident atomically with mutual exclusion across tasks.
 pub fn record_incident(incident: HoneypotIncident) {
-    let mut incidents = load_recent_incidents();
+    let lock = INCIDENT_FILE_LOCK.get_or_init(|| Mutex::new(()));
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+
+    let path = get_incidents_file_path();
+    let mut incidents = fs::read_to_string(&path)
+        .ok()
+        .and_then(|d| serde_json::from_str::<Vec<HoneypotIncident>>(&d).ok())
+        .unwrap_or_default();
+
     incidents.push(incident);
 
     // Keep the most recent 100 incidents
@@ -82,13 +106,20 @@ pub fn record_incident(incident: HoneypotIncident) {
         incidents.drain(0..excess);
     }
 
-    let path = get_incidents_file_path();
     if let Ok(json) = serde_json::to_string_pretty(&incidents) {
-        let _ = fs::write(path, json);
+        let tmp_path = path.with_extension("json.tmp");
+        if fs::write(&tmp_path, &json).is_ok() {
+            if fs::rename(&tmp_path, &path).is_err() {
+                let _ = fs::remove_file(&tmp_path);
+                let _ = fs::write(&path, json);
+            }
+        }
     }
 }
 
-/// Start an async TCP honeypot trap listener on a specific port
+/// Start an async TCP honeypot trap listener on a specific port.
+/// Offloads blocking firewall, notification, and disk writes to `spawn_blocking`
+/// and deduplicates blocked offender IPs to avoid flooding UFW.
 pub async fn run_port_trap_listener(
     port: u16,
     auto_block: bool,
@@ -107,16 +138,27 @@ pub async fn run_port_trap_listener(
         }
     };
 
+    let mut already_blocked_ips: HashSet<String> = HashSet::new();
+
     while !shutdown.load(Ordering::Relaxed) {
         tokio::select! {
             accept_result = listener.accept() => {
                 if let Ok((_stream, peer_addr)) = accept_result {
-                    let peer_ip = peer_addr.ip().to_string();
-                    let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-
-                    // Ignore loopback tests
-                    if peer_ip == "127.0.0.1" || peer_ip == "::1" {
+                    let ip = peer_addr.ip();
+                    // Ignore all loopback addresses (127.0.0.0/8, ::1, and IPv4-mapped loopback)
+                    let is_mapped_loopback = match ip {
+                        std::net::IpAddr::V6(v6) => v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback()),
+                        std::net::IpAddr::V4(_) => false,
+                    };
+                    if ip.is_loopback() || ip.is_unspecified() || is_mapped_loopback {
                         continue;
+                    }
+
+                    let peer_ip = ip.to_string();
+                    let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+                    let should_block = auto_block && !already_blocked_ips.contains(&peer_ip);
+                    if should_block {
+                        already_blocked_ips.insert(peer_ip.clone());
                     }
 
                     println!(
@@ -124,42 +166,46 @@ pub async fn run_port_trap_listener(
                         peer_ip, port
                     );
 
-                    let mut blocked = false;
-                    if auto_block {
-                        if let Err(e) = crate::system::block_offender_ip(&peer_ip) {
-                            eprintln!("[-] Failed to block offender IP {}: {}", peer_ip, e);
-                        } else {
-                            println!("[✔] Automatically blocked offender IP {} via firewall", peer_ip);
-                            blocked = true;
+                    // Offload blocking UFW, notify-send, and atomic JSON write off the Tokio worker
+                    let peer_ip_bg = peer_ip.clone();
+                    tokio::task::spawn_blocking(move || {
+                        let mut blocked = !should_block && auto_block;
+                        if should_block {
+                            if let Err(e) = crate::system::block_offender_ip(&peer_ip_bg) {
+                                eprintln!("[-] Failed to block offender IP {}: {}", peer_ip_bg, e);
+                            } else {
+                                println!("[✔] Automatically blocked offender IP {} via firewall", peer_ip_bg);
+                                blocked = true;
+                            }
                         }
-                    }
 
-                    if notify {
-                        let _ = crate::system::execute(
-                            "notify-send",
-                            &[
-                                "-u",
-                                "critical",
-                                "PostureFlow Honeypot Trap",
-                                &format!(
-                                    "⚠️ Port scan intrusion detected from IP {}\nTargeting trap port {}\nAction: {}",
-                                    peer_ip,
-                                    port,
-                                    if blocked { "Firewall Blocked" } else { "Logged" }
-                                ),
-                            ],
-                        );
-                    }
+                        if notify {
+                            let _ = crate::system::execute(
+                                "notify-send",
+                                &[
+                                    "-u",
+                                    "critical",
+                                    "PostureFlow Honeypot Trap",
+                                    &format!(
+                                        "⚠️ Port scan intrusion detected from IP {}\nTargeting trap port {}\nAction: {}",
+                                        peer_ip_bg,
+                                        port,
+                                        if blocked { "Firewall Blocked" } else { "Logged" }
+                                    ),
+                                ],
+                            );
+                        }
 
-                    let incident = HoneypotIncident {
-                        timestamp: now,
-                        source_ip: peer_ip,
-                        trap_port: port,
-                        blocked,
-                        description: format!("Connection attempt to decoy honeypot trap port {}", port),
-                    };
+                        let incident = HoneypotIncident {
+                            timestamp: now,
+                            source_ip: peer_ip_bg,
+                            trap_port: port,
+                            blocked,
+                            description: format!("Connection attempt to decoy honeypot trap port {}", port),
+                        };
 
-                    record_incident(incident);
+                        record_incident(incident);
+                    });
                 }
             }
             _ = tokio::time::sleep(tokio::time::Duration::from_millis(500)) => {

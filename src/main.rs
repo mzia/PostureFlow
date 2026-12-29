@@ -548,16 +548,31 @@ async fn run_daemon(session_bus: bool) -> Result<(), Box<dyn Error>> {
         println!("[+] Auto-Flow background monitor activated.");
         let mut last_applied_profile = String::new();
         let mut last_network_key = String::new();
+        let mut cached_cfg = autoflow::load_autoflow_config();
+        let mut last_mtime = std::fs::metadata(autoflow::autoflow_config_path())
+            .and_then(|m| m.modified())
+            .ok();
 
         loop {
             tokio::time::sleep(tokio::time::Duration::from_secs(5)).await;
 
-            let config = autoflow::load_autoflow_config();
-            if !config.enabled {
+            // Reload autoflow.toml only when file mtime changes
+            let current_mtime = std::fs::metadata(autoflow::autoflow_config_path())
+                .and_then(|m| m.modified())
+                .ok();
+            if current_mtime != last_mtime {
+                cached_cfg = autoflow::load_autoflow_config();
+                last_mtime = current_mtime;
+            }
+
+            if !cached_cfg.enabled {
                 continue;
             }
 
-            let net = autoflow::detect_active_networks();
+            let net = match tokio::task::spawn_blocking(autoflow::detect_active_networks).await {
+                Ok(n) => n,
+                Err(_) => continue,
+            };
             let network_key = format!(
                 "{}:{}:{}:{}:{}",
                 net.primary_type,
@@ -567,11 +582,10 @@ async fn run_daemon(session_bus: bool) -> Result<(), Box<dyn Error>> {
                 net.active_vpn.as_deref().unwrap_or("none")
             );
 
-            if network_key != last_network_key {
+            if network_key != last_network_key && !app_trigger_flag_autoflow.load(Ordering::SeqCst) {
                 last_network_key = network_key;
 
-                if !app_trigger_flag_autoflow.load(Ordering::SeqCst) {
-                    if let Some(target_profile) = autoflow::evaluate_posture(&config, &net) {
+                if let Some(target_profile) = autoflow::evaluate_posture(&cached_cfg, &net) {
                     let current = service_clone.get_active_profile_str().await;
                     if target_profile != current && target_profile != last_applied_profile {
                         println!(
@@ -580,11 +594,10 @@ async fn run_daemon(session_bus: bool) -> Result<(), Box<dyn Error>> {
                             net.active_vpn,
                             target_profile.to_uppercase()
                         );
-                        if let Err(e) = system::apply_profile_by_id(&target_profile) {
+                        if let Err(e) = service_clone.apply_profile_serialized(&target_profile).await {
                             eprintln!("[-] Auto-Flow: Failed to apply profile {}: {}", target_profile, e);
                         } else {
                             last_applied_profile = target_profile.clone();
-                            service_clone.set_active_profile_str(&target_profile).await;
 
                             let _ = conn_clone.emit_signal(
                                 Option::<&str>::None,
@@ -595,7 +608,6 @@ async fn run_daemon(session_bus: bool) -> Result<(), Box<dyn Error>> {
                             ).await;
                         }
                     }
-                }
                 }
             }
         }
@@ -611,6 +623,7 @@ async fn run_daemon(session_bus: bool) -> Result<(), Box<dyn Error>> {
         println!("[+] App-Aware Dynamic Triggers background monitor activated.");
         let mut session = triggers::TriggerSession::default();
         let mut cached_cfg = triggers::load_triggers_config();
+        let mut cached_watched = std::sync::Arc::new(triggers::build_watched_set(&cached_cfg));
         let mut last_mtime = std::fs::metadata(triggers::triggers_config_path()).and_then(|m| m.modified()).ok();
 
         loop {
@@ -618,6 +631,7 @@ async fn run_daemon(session_bus: bool) -> Result<(), Box<dyn Error>> {
             let current_mtime = std::fs::metadata(triggers::triggers_config_path()).and_then(|m| m.modified()).ok();
             if current_mtime != last_mtime {
                 cached_cfg = triggers::load_triggers_config();
+                cached_watched = std::sync::Arc::new(triggers::build_watched_set(&cached_cfg));
                 last_mtime = current_mtime;
             }
 
@@ -631,7 +645,14 @@ async fn run_daemon(session_bus: bool) -> Result<(), Box<dyn Error>> {
                 continue;
             }
 
-            let matched = triggers::evaluate_triggers_fast(&cached_cfg);
+            let cfg_clone = cached_cfg.clone();
+            let watched_clone = std::sync::Arc::clone(&cached_watched);
+            let matched = tokio::task::spawn_blocking(move || {
+                triggers::evaluate_triggers_with_watched(&cfg_clone, &watched_clone)
+            })
+            .await
+            .ok()
+            .flatten();
 
             match (session.active_rule_name.clone(), matched) {
                 (None, Some(m)) => {
@@ -678,7 +699,9 @@ async fn run_daemon(session_bus: bool) -> Result<(), Box<dyn Error>> {
             }
 
             let now = schedule::get_current_local_time();
-            let battery = schedule::get_battery_status();
+            let battery = tokio::task::spawn_blocking(schedule::get_battery_status)
+                .await
+                .unwrap_or_default();
             let decision = schedule::evaluate_schedule(&cached_cfg, &now, &battery);
 
             match decision {
@@ -697,18 +720,21 @@ async fn run_daemon(session_bus: bool) -> Result<(), Box<dyn Error>> {
                             rule_name,
                             target_profile.to_uppercase()
                         );
-                        if let Err(e) = system::apply_profile_by_id(target_profile) {
+                        if let Err(e) = service_sched.apply_profile_serialized(target_profile).await {
                             eprintln!("[-] Battery Emergency: Failed to apply profile {}: {}", target_profile, e);
                         } else {
-                            if let Some(ref epp) = cpu_epp {
-                                let _ = system::apply_cpu_epp(epp);
-                            }
-                            if disable_bluetooth {
-                                let _ = system::apply_bluetooth(false);
-                            }
+                            let epp_opt = cpu_epp.clone();
+                            let _ = tokio::task::spawn_blocking(move || {
+                                if let Some(ref epp) = epp_opt {
+                                    let _ = system::apply_cpu_epp(epp);
+                                }
+                                if disable_bluetooth {
+                                    let _ = system::apply_bluetooth(false);
+                                }
+                            })
+                            .await;
                             was_emergency = true;
                             last_applied_profile = target_profile.clone();
-                            service_sched.set_active_profile_str(target_profile).await;
 
                             let _ = conn_sched.emit_signal(
                                 Option::<&str>::None,
@@ -740,11 +766,10 @@ async fn run_daemon(session_bus: bool) -> Result<(), Box<dyn Error>> {
                                 window,
                                 target_profile.to_uppercase()
                             );
-                            if let Err(e) = system::apply_profile_by_id(target_profile) {
+                            if let Err(e) = service_sched.apply_profile_serialized(target_profile).await {
                                 eprintln!("[-] Schedule: Failed to apply profile {}: {}", target_profile, e);
                             } else {
                                 last_applied_profile = target_profile.clone();
-                                service_sched.set_active_profile_str(target_profile).await;
 
                                 let _ = conn_sched.emit_signal(
                                     Option::<&str>::None,
@@ -774,7 +799,20 @@ async fn run_daemon(session_bus: bool) -> Result<(), Box<dyn Error>> {
         hardware::run_hardware_defense_monitor(hw_shutdown_clone).await;
     });
 
-    tokio::signal::ctrl_c().await?;
+    // Handle both SIGINT (Ctrl+C) and SIGTERM (systemctl stop) cleanly
+    #[cfg(unix)]
+    {
+        let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = sigterm.recv() => {}
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        tokio::signal::ctrl_c().await?;
+    }
+
     println!("\n[*] Shutting down postureflow-daemon...");
     hardware_shutdown.store(true, Ordering::Relaxed);
     drop(connection);
@@ -807,23 +845,12 @@ async fn engage_trigger_session(
         m.matched_processes.join(", ")
     );
 
-    // 1. Boost CPU EPP if requested
-    if let Some(ref epp) = m.boost_cpu_epp {
-        let _ = system::apply_cpu_epp(epp);
-    }
-
-    // 2. Boost sysctls
-    for (k, v) in &m.boost_sysctl {
-        let _ = triggers::apply_sysctl_override(k, v);
-    }
-
-    // 3. Switch profile if requested
+    // 1. Switch profile FIRST so profile defaults do not overwrite trigger EPP/sysctl boosts
     if let Some(ref target) = m.target_profile {
         if *target != current_profile {
-            if let Err(e) = system::apply_profile_by_id(target) {
+            if let Err(e) = service.apply_profile_serialized(target).await {
                 eprintln!("[-] App Trigger: Failed to switch to profile {}: {}", target, e);
             } else {
-                service.set_active_profile_str(target).await;
                 let _ = conn.emit_signal(
                     Option::<&str>::None,
                     DBUS_PATH,
@@ -834,6 +861,19 @@ async fn engage_trigger_session(
             }
         }
     }
+
+    // 2. Apply CPU EPP and sysctl boosts on top of the active profile off the async worker
+    let boost_epp = m.boost_cpu_epp.clone();
+    let boost_sysctls = m.boost_sysctl.clone();
+    let _ = tokio::task::spawn_blocking(move || {
+        if let Some(ref epp) = boost_epp {
+            let _ = system::apply_cpu_epp(epp);
+        }
+        for (k, v) in &boost_sysctls {
+            let _ = triggers::apply_sysctl_override(k, v);
+        }
+    })
+    .await;
 }
 
 async fn revert_trigger_session(
@@ -846,26 +886,13 @@ async fn revert_trigger_session(
         println!("[*] App Trigger: '{}' processes exited. Restoring baseline posture...", name);
     }
 
-    // 1. Revert sysctls
-    for (k, v) in &session.baseline_sysctls {
-        let _ = triggers::apply_sysctl_override(k, v);
-    }
-    session.baseline_sysctls.clear();
-
-    // 2. Revert CPU EPP
-    if let Some(ref epp) = session.baseline_cpu_epp {
-        let _ = system::apply_cpu_epp(epp);
-    }
-    session.baseline_cpu_epp = None;
-
-    // 3. Revert profile if baseline was different
+    // 1. Revert baseline profile FIRST so baseline EPP/sysctls are restored cleanly afterward
     if let Some(ref base) = session.baseline_profile {
         let current = service.get_active_profile_str().await;
         if *base != current {
-            if let Err(e) = system::apply_profile_by_id(base) {
+            if let Err(e) = service.apply_profile_serialized(base).await {
                 eprintln!("[-] App Trigger: Failed to revert to profile {}: {}", base, e);
             } else {
-                service.set_active_profile_str(base).await;
                 let _ = conn.emit_signal(
                     Option::<&str>::None,
                     DBUS_PATH,
@@ -876,6 +903,20 @@ async fn revert_trigger_session(
             }
         }
     }
+
+    // 2. Revert sysctls and CPU EPP off the async worker
+    let baseline_sysctls = std::mem::take(&mut session.baseline_sysctls);
+    let baseline_epp = session.baseline_cpu_epp.take();
+    let _ = tokio::task::spawn_blocking(move || {
+        for (k, v) in &baseline_sysctls {
+            let _ = triggers::apply_sysctl_override(k, v);
+        }
+        if let Some(ref epp) = baseline_epp {
+            let _ = system::apply_cpu_epp(epp);
+        }
+    })
+    .await;
+
     session.baseline_profile = None;
     session.active_rule_name = None;
     app_flag.store(false, Ordering::SeqCst);

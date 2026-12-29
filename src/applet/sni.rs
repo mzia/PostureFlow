@@ -104,36 +104,30 @@ impl StatusNotifierItem {
 
     #[zbus(property)]
     async fn tool_tip(&self) -> (String, Vec<(i32, i32, Vec<u8>)>, String, String) {
-        let state = self.state.read().await;
-        let profile = state.active_profile;
+        let (profile, telemetry) = {
+            let state = self.state.read().await;
+            (state.active_profile, state.telemetry.clone())
+        };
         let icon = profile.icon_name().to_string();
         let pixmaps = crate::applet::pixmap::get_icon_pixmap(profile);
         let title = format!("PostureFlow [{}]", profile.as_str().to_uppercase());
 
-        let score = crate::inspector::PostureScoreReport::compute();
-        let autoflow_cfg = crate::autoflow::load_autoflow_config();
-        let triggers_cfg = crate::triggers::load_triggers_config();
-        let sched_cfg = crate::schedule::load_schedule_config();
-
-        let desc = {
-            let pulsar = crate::inspector::pulsarkey::detect_pulsarkey();
-            let pulsar_line = if pulsar.installed || pulsar.config_found {
-                format!("\nPulsarKey: {}", pulsar.summary)
-            } else {
-                String::new()
-            };
-
-            format!(
-                "Mode: {}\nPosture Score: {}% [{}]\nAuto-Flow: {}\nApp Triggers: {}\nCircadian Schedule: {}{}\n\nClick: open menu\nScroll: cycle profile",
-                profile.display_name(),
-                score.total_score,
-                score.letter_grade,
-                if autoflow_cfg.enabled { "Active" } else { "Disabled" },
-                if triggers_cfg.enabled { "Active" } else { "Disabled" },
-                if sched_cfg.enabled { "Active" } else { "Disabled" },
-                pulsar_line,
-            )
+        let pulsar_line = if telemetry.pulsar_visible {
+            format!("\nPulsarKey: {}", telemetry.pulsar_summary)
+        } else {
+            String::new()
         };
+
+        let desc = format!(
+            "Mode: {}\nPosture Score: {}% [{}]\nAuto-Flow: {}\nApp Triggers: {}\nCircadian Schedule: {}{}\n\nClick: open menu\nScroll: cycle profile",
+            profile.display_name(),
+            telemetry.score_total,
+            telemetry.score_grade,
+            if telemetry.autoflow_enabled { "Active" } else { "Disabled" },
+            if telemetry.triggers_enabled { "Active" } else { "Disabled" },
+            if telemetry.schedule_enabled { "Active" } else { "Disabled" },
+            pulsar_line,
+        );
 
         (icon, pixmaps, title, desc)
     }

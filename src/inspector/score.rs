@@ -258,18 +258,7 @@ fn check_ufw_status() -> (bool, bool) {
 }
 
 fn read_sysctl_i32(key: &str) -> Option<i32> {
-    let out = Command::new("sysctl")
-        .arg("-n")
-        .arg(key)
-        .output()
-        .ok()?;
-
-    if out.status.success() {
-        let val_str = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        val_str.parse().ok()
-    } else {
-        None
-    }
+    crate::system::read_sysctl_fast(key).and_then(|v| v.parse().ok())
 }
 
 fn read_screen_idle_delay() -> u32 {

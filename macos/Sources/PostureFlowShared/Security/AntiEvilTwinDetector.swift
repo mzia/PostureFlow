@@ -66,37 +66,23 @@ public struct AntiEvilTwinDetector: Sendable {
         return .trusted(fingerprint: expected)
     }
 
-    /// Reads default gateway MAC address from macOS ARP cache
+    /// Reads default gateway MAC address from macOS ARP cache (deadlock-free)
     public static func resolveGatewayMAC() -> String? {
-        let task = Process()
-        task.launchPath = "/usr/sbin/arp"
-        task.arguments = ["-an"]
+        let result = ProcessRunner.run("/usr/sbin/arp", arguments: ["-an"])
+        guard result.success else { return nil }
+        let output = result.stdout
 
-        let pipe = Pipe()
-        task.standardOutput = pipe
-        task.standardError = Pipe()
-
-        do {
-            try task.run()
-            task.waitUntilExit()
-
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            guard let output = String(data: data, encoding: .utf8) else { return nil }
-
-            // Typical format: "? (192.168.1.1) at 0:11:22:33:44:55 on en0 ifscope [ethernet]"
-            for line in output.components(separatedBy: "\n") {
-                if line.contains("en0") || line.contains("en1") {
-                    let parts = line.components(separatedBy: " ")
-                    if let atIndex = parts.firstIndex(of: "at"), atIndex + 1 < parts.count {
-                        let mac = parts[atIndex + 1]
-                        if mac.contains(":") && mac != "(incomplete)" {
-                            return mac
-                        }
+        // Typical format: "? (192.168.1.1) at 0:11:22:33:44:55 on en0 ifscope [ethernet]"
+        for line in output.components(separatedBy: "\n") {
+            if line.contains("en0") || line.contains("en1") {
+                let parts = line.components(separatedBy: " ")
+                if let atIndex = parts.firstIndex(of: "at"), atIndex + 1 < parts.count {
+                    let mac = parts[atIndex + 1]
+                    if mac.contains(":") && mac != "(incomplete)" {
+                        return mac
                     }
                 }
             }
-        } catch {
-            return nil
         }
         return nil
     }

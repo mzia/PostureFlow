@@ -10,7 +10,33 @@ use postureflow::schedule::{self, CircadianConfig, ScheduleWindow};
 use postureflow::hardware;
 use postureflow::system;
 use postureflow::theme;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex};
+
+/// Background-polled live telemetry so `GuiApp::ui` never runs subprocesses or walks
+/// `/proc`/`/sys` on the 60+ FPS egui render thread.
+#[derive(Clone)]
+struct GuiTelemetrySnapshot {
+    active_profile_id: String,
+    dns_status: system::DnsStatusReport,
+    sensor_report: hardware::sensors::SensorPrivacyReport,
+    accel_vector: Option<hardware::motion::AccelVector>,
+    running_procs: HashSet<String>,
+    battery_status: schedule::BatteryInfo,
+}
+
+impl GuiTelemetrySnapshot {
+    fn collect() -> Self {
+        Self {
+            active_profile_id: system::get_active_profile(),
+            dns_status: system::get_dns_status(),
+            sensor_report: hardware::sensors::get_sensor_privacy_report(),
+            accel_vector: hardware::motion::read_accelerometer_vector(),
+            running_procs: triggers::scan_running_processes(),
+            battery_status: schedule::get_battery_status(),
+        }
+    }
+}
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 enum MainTab {
@@ -93,14 +119,34 @@ struct GuiApp {
     new_trap_port_str: String,
     theme_config: theme::DynamicThemeConfig,
 
+    // Background-polled live telemetry cache (zero per-frame subprocesses/procfs scans)
+    live_telemetry: Arc<Mutex<GuiTelemetrySnapshot>>,
+    telemetry_trigger_tx: std::sync::mpsc::SyncSender<()>,
+
     // Single-instance IPC channel
     ipc_rx: std::sync::mpsc::Receiver<String>,
 }
 
 impl GuiApp {
-    fn new(_cc: &eframe::CreationContext<'_>, ipc_rx: std::sync::mpsc::Receiver<String>) -> Self {
+    fn new(cc: &eframe::CreationContext<'_>, ipc_rx: std::sync::mpsc::Receiver<String>) -> Self {
         let profiles = config::load_all_profiles();
-        let active_profile_id = system::get_active_profile();
+        let initial_telemetry = GuiTelemetrySnapshot::collect();
+        let active_profile_id = initial_telemetry.active_profile_id.clone();
+        let live_telemetry = Arc::new(Mutex::new(initial_telemetry));
+        let (telemetry_trigger_tx, telemetry_trigger_rx) = std::sync::mpsc::sync_channel::<()>(1);
+
+        // Background worker refreshes live OS telemetry every 1.5s or on explicit refresh trigger
+        let telemetry_bg = Arc::clone(&live_telemetry);
+        let ctx_bg = cc.egui_ctx.clone();
+        std::thread::spawn(move || loop {
+            let _ = telemetry_trigger_rx.recv_timeout(std::time::Duration::from_millis(1500));
+            let snapshot = GuiTelemetrySnapshot::collect();
+            if let Ok(mut guard) = telemetry_bg.lock() {
+                *guard = snapshot;
+            }
+            ctx_bg.request_repaint();
+        });
+
         let score_report = PostureScoreReport::compute();
         let listening_ports = inspector::ports::scan_listening_ports();
         let autoflow_config = autoflow::load_autoflow_config();
@@ -169,13 +215,20 @@ impl GuiApp {
             paired_bt_devices: hardware::proximity::list_paired_bluetooth_devices(),
             new_trap_port_str: "2222".to_string(),
             theme_config: theme::load_theme_config(),
+            live_telemetry,
+            telemetry_trigger_tx,
             ipc_rx,
         }
     }
 
     fn refresh_all(&mut self) {
         self.profiles = config::load_all_profiles();
-        self.active_profile_id = system::get_active_profile();
+        let snapshot = GuiTelemetrySnapshot::collect();
+        self.active_profile_id = snapshot.active_profile_id.clone();
+        if let Ok(mut guard) = self.live_telemetry.lock() {
+            *guard = snapshot;
+        }
+        let _ = self.telemetry_trigger_tx.try_send(());
         self.score_report = PostureScoreReport::compute();
         self.listening_ports = inspector::ports::scan_listening_ports();
         self.autoflow_config = autoflow::load_autoflow_config();
@@ -314,6 +367,8 @@ impl eframe::App for GuiApp {
         while let Ok(msg) = self.ipc_rx.try_recv() {
             if msg == "tab:ports" || msg == "ports" {
                 self.main_tab = MainTab::Ports;
+            } else if msg == "tab:hardware" || msg == "hardware" {
+                self.main_tab = MainTab::Hardware;
             } else if msg == "tab:cockpit" || msg == "cockpit" {
                 self.main_tab = MainTab::Cockpit;
             } else if msg == "tab:autoflow" {
@@ -330,10 +385,11 @@ impl eframe::App for GuiApp {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Critical));
         }
 
-        // Auto-sync active profile with live system state
-        let current_sys_profile = system::get_active_profile();
-        if current_sys_profile != self.active_profile_id {
-            self.active_profile_id = current_sys_profile;
+        // Auto-sync active profile from background-polled live telemetry (zero per-frame disk I/O)
+        if let Ok(guard) = self.live_telemetry.lock() {
+            if guard.active_profile_id != self.active_profile_id {
+                self.active_profile_id = guard.active_profile_id.clone();
+            }
         }
 
         // Notification Banner
@@ -609,8 +665,12 @@ impl GuiApp {
 
             ui.add_space(12.0);
 
-            // Active DNS Encryption & Privacy Card
-            let dns_status = system::get_dns_status();
+            // Active DNS Encryption & Privacy Card (cached off render thread)
+            let dns_status = self
+                .live_telemetry
+                .lock()
+                .map(|g| g.dns_status.clone())
+                .unwrap_or_default();
             ui.group(|ui| {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("🌐 Active DNS Privacy & Encryption:").strong());
@@ -651,8 +711,12 @@ impl GuiApp {
 
             ui.add_space(8.0);
 
-            // Hardware & Sensor Privacy Card
-            let sensor_rep = hardware::sensors::get_sensor_privacy_report();
+            // Hardware & Sensor Privacy Card (cached off render thread)
+            let sensor_rep = self
+                .live_telemetry
+                .lock()
+                .map(|g| g.sensor_report.clone())
+                .unwrap_or_default();
             ui.group(|ui| {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("🎙️ Hardware & Sensor Privacy:").strong());
@@ -753,7 +817,8 @@ impl GuiApp {
                     } else {
                         ui.label(RichText::new("Status: Standby (Disarmed)").color(Color32::from_rgb(160, 170, 195)).small());
                     }
-                    if let Some(v) = hardware::motion::read_accelerometer_vector() {
+                    let cached_accel = self.live_telemetry.lock().ok().and_then(|g| g.accel_vector);
+                    if let Some(v) = cached_accel {
                         ui.label(RichText::new(format!("EC Sensor: [X:{}, Y:{}, Z:{}]", v.x, v.y, v.z)).small().color(Color32::from_rgb(180, 190, 215)));
                     } else {
                         ui.label(RichText::new("Accelerometer not available").small().color(Color32::from_rgb(246, 166, 35)));
@@ -1243,7 +1308,8 @@ impl GuiApp {
                         ui.add(egui::Slider::new(&mut self.hw_config.motion.sensitivity, 500..=5000).suffix(" units"));
                     });
 
-                    if let Some(v) = hardware::motion::read_accelerometer_vector() {
+                    let cached_accel = self.live_telemetry.lock().ok().and_then(|g| g.accel_vector);
+                    if let Some(v) = cached_accel {
                         ui.label(RichText::new(format!("Live ChromeEC Vector: X={}, Y={}, Z={}", v.x, v.y, v.z)).small().color(Color32::from_rgb(80, 250, 123)));
                     } else {
                         ui.label(RichText::new("Accelerometer device not detected in /sys/bus/iio/devices").small().color(Color32::from_rgb(246, 166, 35)));
@@ -1609,8 +1675,12 @@ impl GuiApp {
         );
         ui.add_space(12.0);
 
-        // Status & Active Detection Card
-        let running_procs = triggers::scan_running_processes();
+        // Status & Active Detection Card (cached off render thread)
+        let running_procs = self
+            .live_telemetry
+            .lock()
+            .map(|g| g.running_procs.clone())
+            .unwrap_or_default();
         let matched = triggers::evaluate_triggers(&self.triggers_config, &running_procs);
 
         egui::Frame::new()
@@ -1800,7 +1870,11 @@ impl GuiApp {
     // 5. CIRCADIAN SCHEDULE & BATTERY VIEW
     fn render_schedule_view(&mut self, ui: &mut egui::Ui) {
         let now = schedule::get_current_local_time();
-        let battery = schedule::get_battery_status();
+        let battery = self
+            .live_telemetry
+            .lock()
+            .map(|g| g.battery_status.clone())
+            .unwrap_or_default();
         let decision = schedule::evaluate_schedule(&self.schedule_config, &now, &battery);
 
         ui.horizontal(|ui| {
