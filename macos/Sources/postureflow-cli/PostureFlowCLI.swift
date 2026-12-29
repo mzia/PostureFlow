@@ -22,6 +22,7 @@ struct PostureFlowCLI {
             --restore-sensors Restore microphone and media sensors to standard operation
             --sensors-status Display live microphone and sensor privacy state
             --tether-status  Display connected YubiKeys and physical token tethering status
+            --honeypot-status Display decoy honeypot trap ports and recent intrusion incidents
             --dns-status     Display profile-aware encrypted DNS (DoT/DoH) & Anti-Leak state
             --cloak-status   Display developer secrets cloaking state (SSH agent, AWS, vaults)
             --uncloak        Uncloak developer credentials (~/.aws/credentials posix permissions)
@@ -104,7 +105,8 @@ struct PostureFlowCLI {
             print("PostureFlow Security Score: \(score.score)/100 (Grade: \(score.grade))")
             print("Score Breakdown:")
             for (category, points) in score.breakdown.sorted(by: { $0.key < $1.key }) {
-                print("  • \(category): +\(points)")
+                let sign = points >= 0 ? "+" : ""
+                print("  • \(category): \(sign)\(points)")
             }
             if !score.recommendations.isEmpty {
                 print("\nRecommendations:")

@@ -25,7 +25,7 @@ if [ "$EUID" -ne 0 ]; then
 fi
 
 DEV_MODE=0
-if [[ "$1" == "--dev" ]] || [[ "$1" == "-d" ]]; then
+if [[ "${1:-}" == "--dev" ]] || [[ "${1:-}" == "-d" ]]; then
     DEV_MODE=1
     echo -e "\n${BOLD}${CYAN}=== Installing PostureFlow in DEVELOPER MODE ===${NC}"
     echo -e "${YELLOW}[*] Live workspace symlinks enabled. Recompiling with 'cargo build --release' will immediately reflect system-wide.${NC}"
@@ -93,6 +93,12 @@ if [ -f "$SCRIPT_DIR/data/icons/io.github.mzia.PostureFlow.svg" ]; then
     install -d /usr/share/icons/hicolor/scalable/apps
     install -m 644 "$SCRIPT_DIR/data/icons/io.github.mzia.PostureFlow.svg" /usr/share/icons/hicolor/scalable/apps/io.github.mzia.PostureFlow.svg
 fi
+install -d /usr/share/icons/hicolor/scalable/status
+for status_icon in postureflow-symbolic.svg postureflow-home-symbolic.svg postureflow-work-symbolic.svg postureflow-dev-symbolic.svg postureflow-travel-symbolic.svg; do
+    if [ -f "$SCRIPT_DIR/data/icons/$status_icon" ]; then
+        install -m 644 "$SCRIPT_DIR/data/icons/$status_icon" "/usr/share/icons/hicolor/scalable/status/$status_icon"
+    fi
+done
 
 if command -v update-desktop-database >/dev/null 2>&1; then
     update-desktop-database /usr/share/applications >/dev/null 2>&1 || true
@@ -175,18 +181,18 @@ if [ -f "$SCRIPT_DIR/data/io.github.mzia.PostureFlow.Applet.desktop" ]; then
     install -m 644 "$SCRIPT_DIR/data/io.github.mzia.PostureFlow.Applet.desktop" /etc/xdg/autostart/io.github.mzia.PostureFlow.Applet.desktop
 fi
 
-if [ -n "$SUDO_USER" ] && [ "$SUDO_USER" != "root" ]; then
+if [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != "root" ]; then
     USER_HOME=$(getent passwd "$SUDO_USER" | cut -d: -f6)
-    if [ -d "$USER_HOME" ]; then
-        mkdir -p "$USER_HOME/.config/autostart"
-        cp -f "$SCRIPT_DIR/data/io.github.mzia.PostureFlow.Applet.desktop" "$USER_HOME/.config/autostart/"
-        chown "$SUDO_USER:" "$USER_HOME/.config/autostart/io.github.mzia.PostureFlow.Applet.desktop" 2>/dev/null || true
+    if [ -d "$USER_HOME" ] && [ -f "$SCRIPT_DIR/data/io.github.mzia.PostureFlow.Applet.desktop" ]; then
+        install -d -o "$SUDO_USER" -g "$SUDO_USER" "$USER_HOME/.config/autostart" 2>/dev/null || mkdir -p "$USER_HOME/.config/autostart"
+        install -m 644 -o "$SUDO_USER" -g "$SUDO_USER" "$SCRIPT_DIR/data/io.github.mzia.PostureFlow.Applet.desktop" "$USER_HOME/.config/autostart/io.github.mzia.PostureFlow.Applet.desktop" 2>/dev/null || \
+            cp -f "$SCRIPT_DIR/data/io.github.mzia.PostureFlow.Applet.desktop" "$USER_HOME/.config/autostart/"
     fi
     USER_UID=$(id -u "$SUDO_USER" 2>/dev/null || echo "1000")
     if [ -d "/run/user/$USER_UID" ]; then
         echo "[*] Activating PostureFlow Applet user service for '$SUDO_USER'..."
-        sudo -u "$SUDO_USER" XDG_RUNTIME_DIR="/run/user/$USER_UID" systemctl --user daemon-reload >/dev/null 2>&1 || true
-        sudo -u "$SUDO_USER" XDG_RUNTIME_DIR="/run/user/$USER_UID" systemctl --user enable --now postureflow-applet.service >/dev/null 2>&1 || true
+        sudo -u "$SUDO_USER" XDG_RUNTIME_DIR="/run/user/$USER_UID" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$USER_UID/bus" systemctl --user daemon-reload >/dev/null 2>&1 || true
+        sudo -u "$SUDO_USER" XDG_RUNTIME_DIR="/run/user/$USER_UID" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$USER_UID/bus" systemctl --user enable --now postureflow-applet.service >/dev/null 2>&1 || true
     fi
 fi
 

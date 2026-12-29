@@ -65,13 +65,22 @@ rm -f /usr/local/bin/pop-profile-gui /usr/bin/pop-profile-gui
 rm -f /usr/local/bin/cosmic-applet-postureflow /usr/bin/cosmic-applet-postureflow
 rm -f /usr/local/bin/cosmic-applet-popprofile /usr/bin/cosmic-applet-popprofile
 
-echo "[*] Removing desktop entries and icons..."
+echo "[*] Removing desktop entries, autostart hooks, and icons..."
 rm -f /usr/share/applications/io.github.mzia.PostureFlow.desktop
 rm -f /usr/share/applications/io.github.mzia.PostureFlow.Applet.desktop
 rm -f /usr/share/applications/io.github.mzia.PopProfile.Applet.desktop
 rm -f /usr/share/applications/io.github.mzia.PopProfile.Settings.desktop
+rm -f /etc/xdg/autostart/io.github.mzia.PostureFlow.Applet.desktop
+if [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != "root" ]; then
+    USER_HOME=$(getent passwd "$SUDO_USER" 2>/dev/null | cut -d: -f6 || true)
+    if [ -n "$USER_HOME" ]; then
+        rm -f "$USER_HOME/.config/autostart/io.github.mzia.PostureFlow.Applet.desktop"
+    fi
+fi
 rm -f /usr/share/icons/hicolor/scalable/apps/io.github.mzia.PostureFlow.svg
 rm -f /usr/share/icons/hicolor/scalable/apps/io.github.mzia.PopProfile.svg
+rm -f /usr/share/icons/hicolor/scalable/status/postureflow*.svg
+rm -f /usr/share/pixmaps/postureflow*.svg
 
 echo "[*] Removing systemd unit files..."
 rm -f /usr/lib/systemd/user/postureflow-applet.service
@@ -99,6 +108,7 @@ rm -f /etc/sysctl.d/99-postureflow.conf
 rm -f /etc/sysctl.d/99-popos-security.conf
 rm -f /etc/security/limits.d/99-postureflow.conf
 rm -f /etc/security/limits.d/99-popos-security.conf
+rm -f /etc/systemd/resolved.conf.d/99-postureflow.conf
 
 if command -v systemctl >/dev/null 2>&1; then
     systemctl daemon-reload 2>/dev/null || true

@@ -210,4 +210,29 @@ final class SecuritySuiteTests: XCTestCase {
         XCTAssertEqual(boostedScore.breakdown["Encrypted DNS & Anti-Leak Active"], 5)
         XCTAssertEqual(boostedScore.breakdown["Developer Credential Cloaking Active"], 5)
     }
+
+    func testMACLeadingZeroNormalizationMatchesArpOutput() {
+        let trustedFP = NetworkFingerprint(
+            ssid: "OfficeNet",
+            bssid: "00:11:22:33:44:55",
+            gatewayMAC: "0a:0b:0c:0d:0e:0f",
+            targetMode: .work
+        )
+        let result = AntiEvilTwinDetector.evaluate(
+            currentSSID: "OfficeNet",
+            currentBSSID: "0:11:22:33:44:55",
+            currentGatewayMAC: "a:b:c:d:e:f",
+            trustedRegistry: ["OfficeNet": trustedFP]
+        )
+        XCTAssertEqual(result, .trusted(fingerprint: trustedFP))
+    }
+
+    func testPostureConfigResilientDecodingWithPartialJSON() throws {
+        let partialJSON = #"{"activeProfile": "travel", "autoFlowEnabled": false}"#
+        let decoded = try JSONDecoder().decode(PostureConfig.self, from: Data(partialJSON.utf8))
+        XCTAssertEqual(decoded.activeProfile, .travel)
+        XCTAssertFalse(decoded.autoFlowEnabled)
+        XCTAssertTrue(decoded.triggersEnabled)
+        XCTAssertEqual(decoded.devPorts, [3000, 5173, 8000, 8080])
+    }
 }

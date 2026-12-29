@@ -67,8 +67,12 @@ public struct HoneypotLedger {
     public static func loadRecentIncidents(limit: Int = 50) -> [HoneypotIncident] {
         let url = incidentLogURL
         guard FileManager.default.fileExists(atPath: url.path),
-              let data = try? Data(contentsOf: url),
-              let incidents = try? JSONDecoder().decode([HoneypotIncident].self, from: data) else {
+              let data = try? Data(contentsOf: url) else {
+            return []
+        }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        guard let incidents = try? decoder.decode([HoneypotIncident].self, from: data) else {
             return []
         }
         return Array(incidents.suffix(limit))

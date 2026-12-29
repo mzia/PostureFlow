@@ -68,6 +68,18 @@ pub fn state_file_path() -> String {
 }
 
 pub fn get_active_profile() -> String {
+    // 0. Explicit environment override (used by integration tests and custom deployments)
+    if let Ok(env_path) = std::env::var("POSTUREFLOW_STATE_FILE") {
+        if !env_path.trim().is_empty() {
+            return fs::read_to_string(&env_path)
+                .map(|s| {
+                    let trimmed = s.trim().to_string();
+                    if trimmed.is_empty() { "default".to_string() } else { trimmed }
+                })
+                .unwrap_or_else(|_| "default".to_string());
+        }
+    }
+
     // 1. Primary source of truth: /etc/postureflow-state (system-wide, world-readable)
     if let Ok(s) = fs::read_to_string(STATE_FILE) {
         let trimmed = s.trim().to_string();
@@ -993,9 +1005,8 @@ pub fn get_dns_status() -> DnsStatusReport {
                 }
                 for line in out.lines() {
                     if line.contains("DNS Servers:") || line.contains("Current DNS Server:") {
-                        let parts: Vec<&str> = line.split(':').collect();
-                        if parts.len() >= 2 {
-                            for s in parts[1].split_whitespace() {
+                        if let Some((_, rhs)) = line.split_once(':') {
+                            for s in rhs.split_whitespace() {
                                 if !active_servers.contains(&s.to_string()) {
                                     active_servers.push(s.to_string());
                                 }

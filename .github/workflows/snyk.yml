@@ -14,6 +14,10 @@ permissions:
   contents: read
   security-events: write
 
+concurrency:
+  group: snyk-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   security:
     name: Snyk & RustSec Vulnerability Audit
@@ -37,8 +41,10 @@ jobs:
 
       - name: Check if Snyk token is configured
         id: snyk_check
+        env:
+          SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
         run: |
-          if [ -n "${{ secrets.SNYK_TOKEN }}" ]; then
+          if [ -n "$SNYK_TOKEN" ]; then
             echo "enabled=true" >> "$GITHUB_OUTPUT"
           else
             echo "enabled=false" >> "$GITHUB_OUTPUT"

@@ -86,6 +86,29 @@ pub fn list_paired_bluetooth_devices() -> Vec<(String, String)> {
     devices
 }
 
+/// Parses `bluetoothctl info` RSSI output, supporting both plain signed integers
+/// (`RSSI: -66`) and modern BlueZ hex+decimal format (`RSSI: 0xffffffbe (-66)`).
+pub fn parse_bluetoothctl_rssi_line(rest: &str) -> Option<i32> {
+    let trimmed = rest.trim();
+    if let Ok(val) = trimmed.parse::<i32>() {
+        return Some(val);
+    }
+    if let (Some(open), Some(close)) = (trimmed.find('('), trimmed.find(')')) {
+        if close > open + 1 {
+            if let Ok(val) = trimmed[open + 1..close].trim().parse::<i32>() {
+                return Some(val);
+            }
+        }
+    }
+    if let Some(hex) = trimmed.strip_prefix("0x").or_else(|| trimmed.strip_prefix("0X")) {
+        let hex_token = hex.split_whitespace().next().unwrap_or("");
+        if let Ok(raw_u32) = u32::from_str_radix(hex_token, 16) {
+            return Some(raw_u32 as i32);
+        }
+    }
+    None
+}
+
 /// Query current RSSI signal strength for a specific Bluetooth device
 pub fn query_device_rssi(mac: &str) -> Option<i32> {
     #[cfg(unix)]
@@ -94,7 +117,7 @@ pub fn query_device_rssi(mac: &str) -> Option<i32> {
             for line in out.lines() {
                 let trimmed = line.trim();
                 if let Some(rest) = trimmed.strip_prefix("RSSI:") {
-                    if let Ok(val) = rest.trim().parse::<i32>() {
+                    if let Some(val) = parse_bluetoothctl_rssi_line(rest) {
                         return Some(val);
                     }
                 }
@@ -209,5 +232,13 @@ mod tests {
         );
         assert_eq!(count, 0);
         assert!(!locked);
+    }
+
+    #[test]
+    fn test_parse_modern_bluez_rssi_format() {
+        assert_eq!(parse_bluetoothctl_rssi_line(" -66"), Some(-66));
+        assert_eq!(parse_bluetoothctl_rssi_line(" 0xffffffbe (-66)"), Some(-66));
+        assert_eq!(parse_bluetoothctl_rssi_line(" 0xffffffba"), Some(-70));
+        assert_eq!(parse_bluetoothctl_rssi_line(" invalid"), None);
     }
 }

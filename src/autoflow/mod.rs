@@ -418,6 +418,27 @@ fn detect_default_gateway_ip() -> Option<String> {
     None
 }
 
+/// Normalizes a MAC address to canonical lowercase 2-digit colon-separated hex (`00:11:22:33:44:55`).
+fn normalize_mac(mac: &str) -> String {
+    let clean = mac.trim().to_lowercase().replace('-', ":");
+    let octets: Vec<String> = clean
+        .split(':')
+        .filter(|s| !s.is_empty())
+        .map(|oct| {
+            if oct.len() == 1 {
+                format!("0{}", oct)
+            } else {
+                oct.to_string()
+            }
+        })
+        .collect();
+    if octets.len() == 6 {
+        octets.join(":")
+    } else {
+        clean
+    }
+}
+
 /// Check if the current Wi-Fi network exhibits Evil Twin characteristics
 /// (SSID matches a trusted rule, but BSSID or Gateway MAC mismatches).
 pub fn check_evil_twin(config: &AutoFlowConfig, net: &ActiveNetworkInfo) -> Option<String> {
@@ -429,8 +450,8 @@ pub fn check_evil_twin(config: &AutoFlowConfig, net: &ActiveNetworkInfo) -> Opti
                 // Check BSSID fingerprint
                 if let Some(ref exp_bssid) = rule.bssid {
                     if let Some(ref act_bssid) = net.current_bssid {
-                        let exp = exp_bssid.to_lowercase().replace('-', ":");
-                        let act = act_bssid.to_lowercase().replace('-', ":");
+                        let exp = normalize_mac(exp_bssid);
+                        let act = normalize_mac(act_bssid);
                         if !exp.is_empty() && !act.is_empty() && exp != act {
                             return Some(format!(
                                 "EVIL TWIN DETECTED: SSID '{}' advertised by rogue BSSID '{}' (expected '{}')",
@@ -443,8 +464,8 @@ pub fn check_evil_twin(config: &AutoFlowConfig, net: &ActiveNetworkInfo) -> Opti
                 // Check Gateway MAC fingerprint
                 if let Some(ref exp_gw) = rule.gateway_mac {
                     if let Some(ref act_gw) = net.current_gateway_mac {
-                        let exp = exp_gw.to_lowercase().replace('-', ":");
-                        let act = act_gw.to_lowercase().replace('-', ":");
+                        let exp = normalize_mac(exp_gw);
+                        let act = normalize_mac(act_gw);
                         if !exp.is_empty() && !act.is_empty() && exp != act {
                             return Some(format!(
                                 "EVIL TWIN DETECTED: Gateway MAC mismatch on SSID '{}' (actual '{}', expected '{}')",
@@ -464,6 +485,11 @@ pub fn check_evil_twin(config: &AutoFlowConfig, net: &ActiveNetworkInfo) -> Opti
 pub fn evaluate_posture(config: &AutoFlowConfig, net: &ActiveNetworkInfo) -> Option<String> {
     if !config.enabled {
         return None;
+    }
+
+    // 0. HIGHEST PRIORITY: Anti-Evil Twin Lockdown (must NOT be bypassed by an active VPN tunnel!)
+    if net.current_ssid.is_some() && check_evil_twin(config, net).is_some() {
+        return Some("travel".to_string());
     }
 
     // 1. Specific VPN Rules (e.g. Tailscale -> dev, Corporate WireGuard -> work)
@@ -490,13 +516,8 @@ pub fn evaluate_posture(config: &AutoFlowConfig, net: &ActiveNetworkInfo) -> Opt
         }
     }
 
-    // 3. Wi-Fi SSID & Anti-Evil Twin Matching
+    // 3. Wi-Fi SSID Matching
     if let Some(ref ssid) = net.current_ssid {
-        // If an Evil Twin is detected, immediately enforce travel lockdown
-        if check_evil_twin(config, net).is_some() {
-            return Some("travel".to_string());
-        }
-
         for rule in &config.rules {
             if let Some(ref rule_ssid) = rule.ssid {
                 if rule_ssid.eq_ignore_ascii_case(ssid) {
@@ -655,6 +676,35 @@ mod tests {
         };
         assert!(check_evil_twin(&config, &rogue_gw).is_some());
         assert_eq!(evaluate_posture(&config, &rogue_gw), Some("travel".to_string()));
+    }
+
+    #[test]
+    fn test_evil_twin_overrides_active_vpn_rule() {
+        let mut config = AutoFlowConfig::default();
+        config.rules.push(NetworkRule {
+            ssid: Some("CorpWiFi".to_string()),
+            bssid: Some("00:11:22:33:44:55".to_string()),
+            gateway_mac: None,
+            interface: None,
+            profile: "work".to_string(),
+            comment: None,
+        });
+        config.vpn_rules.push(VpnRule {
+            match_name: "tailscale".to_string(),
+            profile: "dev".to_string(),
+            comment: None,
+        });
+
+        let rogue_with_vpn = ActiveNetworkInfo {
+            primary_type: "wifi".to_string(),
+            current_ssid: Some("CorpWiFi".to_string()),
+            current_bssid: Some("de:ad:be:ef:00:01".to_string()),
+            current_gateway_mac: None,
+            active_vpn: Some("tailscale0".to_string()),
+            vpn_tunnels: vec!["tailscale0".to_string()],
+            active_devices: vec!["wlp2s0".to_string()],
+        };
+        assert_eq!(evaluate_posture(&config, &rogue_with_vpn), Some("travel".to_string()));
     }
 
     #[test]

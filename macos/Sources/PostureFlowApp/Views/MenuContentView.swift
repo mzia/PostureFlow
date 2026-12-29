@@ -214,10 +214,8 @@ public struct MenuContentView: View {
                 Divider().frame(height: 12)
 
                 Button {
-                    Task<Void, Never> {
-                        _ = try? await XPCClient.shared.restoreDefaults()
-                        NSApplication.shared.terminate(nil)
-                    }
+                    // Preserve active firewall/security posture when closing the menu bar UI
+                    NSApplication.shared.terminate(nil)
                 } label: {
                     Text("Quit")
                         .font(.system(size: 12, weight: .medium))

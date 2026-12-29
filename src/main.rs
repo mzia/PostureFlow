@@ -14,7 +14,7 @@ use postureflow::hardware;
 #[derive(Parser, Debug)]
 #[command(name = "postureflow-daemon")]
 #[command(author = "M. Zia")]
-#[command(version = "1.0.1")]
+#[command(version = env!("CARGO_PKG_VERSION"))]
 #[command(about = "PostureFlow Context Posture Manager & D-Bus Daemon", long_about = None)]
 struct Cli {
     /// Run as a background D-Bus service
