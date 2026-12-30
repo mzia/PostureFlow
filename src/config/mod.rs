@@ -364,6 +364,14 @@ pub fn find_profile(id: &str) -> Option<ProfileConfig> {
     if normalized == "secure" {
         normalized = "travel".to_string();
     }
+    // Fast-path built-in profiles without scanning profile directories on disk
+    match normalized.as_str() {
+        "home" => return Some(builtin_home()),
+        "work" => return Some(builtin_work()),
+        "dev" => return Some(builtin_dev()),
+        "travel" => return Some(builtin_travel()),
+        _ => {}
+    }
     load_all_profiles()
         .into_iter()
         .find(|p| p.profile.id.to_lowercase() == normalized)

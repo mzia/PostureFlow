@@ -122,6 +122,15 @@ pub fn user_config_path() -> PathBuf {
     }
 }
 
+pub fn autoflow_config_path() -> PathBuf {
+    let p_path = primary_config_path();
+    if p_path.exists() {
+        p_path
+    } else {
+        user_config_path()
+    }
+}
+
 pub fn load_autoflow_config() -> AutoFlowConfig {
     let p_path = primary_config_path();
     if p_path.exists() {
@@ -141,25 +150,9 @@ pub fn load_autoflow_config() -> AutoFlowConfig {
         }
     }
 
-    // Default template with current detected SSID pre-populated if available
-    let mut default_cfg = AutoFlowConfig::default();
-    let current_net = detect_active_networks();
-    if let Some(ssid) = current_net.current_ssid {
-        if !default_cfg.rules.iter().any(|r| r.ssid.as_deref() == Some(&ssid)) {
-            default_cfg.rules.insert(
-                0,
-                NetworkRule {
-                    ssid: Some(ssid.clone()),
-                    bssid: None,
-                    gateway_mac: None,
-                    interface: None,
-                    profile: "home".to_string(),
-                    comment: Some(format!("Current Wi-Fi: {}", ssid)),
-                },
-            );
-        }
-    }
-    default_cfg
+    // Do NOT invoke detect_active_networks() or auto-trust the active Wi-Fi SSID here;
+    // return safe defaults until the user explicitly fingerprints trusted networks.
+    AutoFlowConfig::default()
 }
 
 pub fn save_autoflow_config(config: &AutoFlowConfig) -> Result<PathBuf, String> {
@@ -268,7 +261,12 @@ pub fn detect_active_networks() -> ActiveNetworkInfo {
             }
         }
 
-        let current_bssid = detect_current_bssid();
+        // Only query Wi-Fi BSSID via nmcli when actually connected to a Wi-Fi SSID
+        let current_bssid = if current_ssid.is_some() {
+            detect_current_bssid()
+        } else {
+            None
+        };
         let current_gateway_mac = detect_current_gateway_mac();
 
         ActiveNetworkInfo {
@@ -379,7 +377,30 @@ pub fn detect_current_gateway_mac() -> Option<String> {
     None
 }
 
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn parse_proc_net_route_gateway(content: &str) -> Option<String> {
+    for line in content.lines().skip(1) {
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        if cols.len() >= 3 && cols[1] == "00000000" {
+            if let Ok(gw_val) = u32::from_str_radix(cols[2], 16) {
+                if gw_val != 0 {
+                    let ip = std::net::Ipv4Addr::from(gw_val.to_ne_bytes());
+                    return Some(ip.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
 fn detect_default_gateway_ip() -> Option<String> {
+    #[cfg(target_os = "linux")]
+    if let Ok(content) = std::fs::read_to_string("/proc/net/route") {
+        if let Some(ip) = parse_proc_net_route_gateway(&content) {
+            return Some(ip);
+        }
+    }
+
     #[cfg(unix)]
     {
         if let Ok(out) = Command::new("ip").args(["route", "show", "default"]).output() {
@@ -634,5 +655,20 @@ mod tests {
         };
         assert!(check_evil_twin(&config, &rogue_gw).is_some());
         assert_eq!(evaluate_posture(&config, &rogue_gw), Some("travel".to_string()));
+    }
+
+    #[test]
+    fn test_parse_proc_net_route_gateway() {
+        let sample = "\
+Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow\tIRTT
+wlp2s0\t00000000\t0101A8C0\t0003\t0\t0\t600\t00000000\t0\t0\t0
+wlp2s0\t0001A8C0\t00000000\t0001\t0\t0\t600\t00FFFFFF\t0\t0\t0
+";
+        let gw = parse_proc_net_route_gateway(sample);
+        if cfg!(target_endian = "little") {
+            assert_eq!(gw.as_deref(), Some("192.168.1.1"));
+        } else {
+            assert!(gw.is_some());
+        }
     }
 }

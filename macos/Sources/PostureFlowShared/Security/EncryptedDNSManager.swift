@@ -27,40 +27,24 @@ public struct DNSStatusReport: Sendable, Codable, Equatable {
 public struct EncryptedDNSManager: Sendable {
     public init() {}
 
-    /// Queries active resolvers from macOS system configuration (`scutil --dns`)
+    /// Queries active resolvers from macOS system configuration (`scutil --dns`, deadlock-free)
     public static func getActiveResolvers() -> [String] {
-        let task = Process()
-        task.launchPath = "/usr/sbin/scutil"
-        task.arguments = ["--dns"]
+        let result = ProcessRunner.run("/usr/sbin/scutil", arguments: ["--dns"])
+        guard result.success else { return [] }
 
-        let pipe = Pipe()
-        task.standardOutput = pipe
-        task.standardError = Pipe()
-
-        do {
-            try task.run()
-            task.waitUntilExit()
-
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            guard let output = String(data: data, encoding: .utf8) else { return [] }
-
-            var resolvers: [String] = []
-            for line in output.components(separatedBy: "\n") {
-                let trimmed = line.trimmingCharacters(in: .whitespaces)
-                if trimmed.starts(with: "nameserver[") {
-                    let parts = trimmed.components(separatedBy: ":")
-                    if parts.count >= 2 {
-                        let ip = parts[1].trimmingCharacters(in: .whitespaces)
-                        if !resolvers.contains(ip) && !ip.isEmpty {
-                            resolvers.pushOrAppend(ip)
-                        }
+        var resolvers: [String] = []
+        for line in result.stdout.components(separatedBy: "\n") {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.starts(with: "nameserver[") {
+                if let colonIdx = trimmed.firstIndex(of: ":") {
+                    let ip = trimmed[trimmed.index(after: colonIdx)...].trimmingCharacters(in: .whitespaces)
+                    if !resolvers.contains(ip) && !ip.isEmpty {
+                        resolvers.append(ip)
                     }
                 }
             }
-            return resolvers
-        } catch {
-            return []
         }
+        return resolvers
     }
 
     /// Evaluates current DNS status under active posture mode and configuration
@@ -83,11 +67,5 @@ public struct EncryptedDNSManager: Sendable {
             dnssecEnforced: isTravel && config.dnssec,
             description: desc
         )
-    }
-}
-
-private extension Array where Element == String {
-    mutating func pushOrAppend(_ element: String) {
-        self.append(element)
     }
 }

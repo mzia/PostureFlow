@@ -34,19 +34,7 @@ public struct CredentialCloakEngine: Sendable {
     /// Purges all active identities from the ssh-agent memory pool
     @discardableResult
     public static func purgeSSHAgent() -> Bool {
-        let task = Process()
-        task.launchPath = "/usr/bin/ssh-add"
-        task.arguments = ["-D"]
-        task.standardOutput = Pipe()
-        task.standardError = Pipe()
-
-        do {
-            try task.run()
-            task.waitUntilExit()
-            return task.terminationStatus == 0
-        } catch {
-            return false
-        }
+        ProcessRunner.run("/usr/bin/ssh-add", arguments: ["-D"], captureStdout: false).success
     }
 
     /// Cloaks or restores filesystem permissions on ~/.aws/credentials
@@ -75,25 +63,19 @@ public struct CredentialCloakEngine: Sendable {
 
         // Check for 1Password CLI (op)
         let opPaths = ["/usr/local/bin/op", "/opt/homebrew/bin/op"]
-        for p in opPaths where FileManager.default.fileExists(atPath: p) {
-            let t = Process()
-            t.launchPath = p
-            t.arguments = ["signout"]
-            _ = try? t.run()
-            t.waitUntilExit()
-            lockedAny = true
+        for p in opPaths where FileManager.default.isExecutableFile(atPath: p) {
+            if ProcessRunner.run(p, arguments: ["signout"], captureStdout: false).success {
+                lockedAny = true
+            }
             break
         }
 
         // Check for Bitwarden CLI (bw)
         let bwPaths = ["/usr/local/bin/bw", "/opt/homebrew/bin/bw"]
-        for p in bwPaths where FileManager.default.fileExists(atPath: p) {
-            let t = Process()
-            t.launchPath = p
-            t.arguments = ["lock"]
-            _ = try? t.run()
-            t.waitUntilExit()
-            lockedAny = true
+        for p in bwPaths where FileManager.default.isExecutableFile(atPath: p) {
+            if ProcessRunner.run(p, arguments: ["lock"], captureStdout: false).success {
+                lockedAny = true
+            }
             break
         }
 

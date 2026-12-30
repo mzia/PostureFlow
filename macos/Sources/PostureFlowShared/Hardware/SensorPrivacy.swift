@@ -52,38 +52,17 @@ public struct SensorPrivacyController {
     public static func setMicrophoneMuted(_ muted: Bool) -> Bool {
         let volume = muted ? 0 : 75
         let script = "set volume input volume \(volume)"
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-        process.arguments = ["-e", script]
-        do {
-            try process.run()
-            process.waitUntilExit()
-            return process.terminationStatus == 0
-        } catch {
-            return false
-        }
+        return ProcessRunner.run("/usr/bin/osascript", arguments: ["-e", script], captureStdout: false).success
     }
 
     /// Queries the current microphone input volume (0-100)
     public static func getInputVolume() -> Int {
         let script = "input volume of (get volume settings)"
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-        process.arguments = ["-e", script]
-
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        process.standardError = Pipe()
-
-        do {
-            try process.run()
-            process.waitUntilExit()
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            if let output = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
-               let val = Int(output) {
-                return val
-            }
-        } catch {}
+        let result = ProcessRunner.run("/usr/bin/osascript", arguments: ["-e", script])
+        if result.success,
+           let val = Int(result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)) {
+            return val
+        }
         return 100
     }
 

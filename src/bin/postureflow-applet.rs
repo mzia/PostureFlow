@@ -135,6 +135,30 @@ async fn main() -> Result<(), Box<dyn Error>> {
         eprintln!("[!] Warning: Could not subscribe to ProfileChanged signal: {}", e);
     }
 
+    // Spawn background telemetry refresher (runs expensive score/pulsarkey/nmcli/proc scans
+    // off the D-Bus async executor and updates cached MenuTelemetrySnapshot every 10s).
+    let state_telemetry = state.clone();
+    let session_conn_telemetry = session_conn.clone();
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_secs(10));
+        loop {
+            interval.tick().await;
+            if let Ok(snapshot) = tokio::task::spawn_blocking(
+                postureflow::applet::state::MenuTelemetrySnapshot::collect,
+            )
+            .await
+            {
+                let changed = {
+                    let mut st = state_telemetry.write().await;
+                    st.update_telemetry(snapshot)
+                };
+                if changed {
+                    emit_profile_updated(&session_conn_telemetry, &state_telemetry).await;
+                }
+            }
+        }
+    });
+
     // Spawn background poller for state file changes (catches CLI, bash, scripts)
     let state_file_watcher = state.clone();
     let session_conn_watcher = session_conn.clone();
@@ -258,14 +282,31 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
                     MenuAction::ToggleAutoFlow => {
                         println!("[*] Toggling Auto-Flow state...");
-                        let mut cfg = postureflow::autoflow::load_autoflow_config();
-                        cfg.enabled = !cfg.enabled;
-                        let _ = postureflow::autoflow::save_autoflow_config(&cfg);
-                        let notif_text = if cfg.enabled {
+                        let enabled = tokio::task::spawn_blocking(|| {
+                            let mut cfg = postureflow::autoflow::load_autoflow_config();
+                            cfg.enabled = !cfg.enabled;
+                            let _ = postureflow::autoflow::save_autoflow_config(&cfg);
+                            cfg.enabled
+                        })
+                        .await
+                        .unwrap_or(false);
+                        let notif_text = if enabled {
                             "Auto-Flow Enabled: PostureFlow will dynamically adapt to connected networks."
                         } else {
                             "Auto-Flow Disabled: Manual profile switching engaged."
                         };
+                        if let Ok(snapshot) = tokio::task::spawn_blocking(
+                            postureflow::applet::state::MenuTelemetrySnapshot::collect,
+                        )
+                        .await
+                        {
+                            let mut st = state.write().await;
+                            if !st.update_telemetry(snapshot) {
+                                st.bump_revision();
+                            }
+                        } else {
+                            state.write().await.bump_revision();
+                        }
                         daemon.send_notification(
                             "PostureFlow Auto-Flow",
                             notif_text,
@@ -276,14 +317,31 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
                     MenuAction::ToggleAppTriggers => {
                         println!("[*] Toggling App-Aware Triggers state...");
-                        let mut cfg = postureflow::triggers::load_triggers_config();
-                        cfg.enabled = !cfg.enabled;
-                        let _ = postureflow::triggers::save_triggers_config(&cfg);
-                        let notif_text = if cfg.enabled {
+                        let enabled = tokio::task::spawn_blocking(|| {
+                            let mut cfg = postureflow::triggers::load_triggers_config();
+                            cfg.enabled = !cfg.enabled;
+                            let _ = postureflow::triggers::save_triggers_config(&cfg);
+                            cfg.enabled
+                        })
+                        .await
+                        .unwrap_or(false);
+                        let notif_text = if enabled {
                             "App Triggers Enabled: Posture will dynamically adapt to games and dev tools."
                         } else {
                             "App Triggers Disabled: Automatic process watching disengaged."
                         };
+                        if let Ok(snapshot) = tokio::task::spawn_blocking(
+                            postureflow::applet::state::MenuTelemetrySnapshot::collect,
+                        )
+                        .await
+                        {
+                            let mut st = state.write().await;
+                            if !st.update_telemetry(snapshot) {
+                                st.bump_revision();
+                            }
+                        } else {
+                            state.write().await.bump_revision();
+                        }
                         daemon.send_notification(
                             "PostureFlow App Triggers",
                             notif_text,
@@ -294,14 +352,31 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
                     MenuAction::ToggleSchedule => {
                         println!("[*] Toggling Circadian Schedule state...");
-                        let mut cfg = postureflow::schedule::load_schedule_config();
-                        cfg.enabled = !cfg.enabled;
-                        let _ = postureflow::schedule::save_schedule_config(&cfg);
-                        let notif_text = if cfg.enabled {
+                        let enabled = tokio::task::spawn_blocking(|| {
+                            let mut cfg = postureflow::schedule::load_schedule_config();
+                            cfg.enabled = !cfg.enabled;
+                            let _ = postureflow::schedule::save_schedule_config(&cfg);
+                            cfg.enabled
+                        })
+                        .await
+                        .unwrap_or(false);
+                        let notif_text = if enabled {
                             "Circadian Schedule Enabled: Posture will dynamically adapt to time-of-day and battery levels."
                         } else {
                             "Circadian Schedule Disabled: Manual posture control holds."
                         };
+                        if let Ok(snapshot) = tokio::task::spawn_blocking(
+                            postureflow::applet::state::MenuTelemetrySnapshot::collect,
+                        )
+                        .await
+                        {
+                            let mut st = state.write().await;
+                            if !st.update_telemetry(snapshot) {
+                                st.bump_revision();
+                            }
+                        } else {
+                            state.write().await.bump_revision();
+                        }
                         daemon.send_notification(
                             "PostureFlow Schedule",
                             notif_text,

@@ -134,31 +134,94 @@ pub fn ensure_ssh_safety() {
     }
 }
 
+/// Fast sysctl read via `/proc/sys/<key>` on Linux, avoiding `sysctl -n` subprocess spawns.
+/// Falls back to `sysctl -n` on non-Linux Unix systems.
+pub fn read_sysctl_fast(key: &str) -> Option<String> {
+    let trimmed = key.trim();
+    if trimmed.is_empty() || trimmed.contains("..") || trimmed.contains('/') {
+        return None;
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let proc_path = format!("/proc/sys/{}", trimmed.replace('.', "/"));
+        if let Ok(val) = fs::read_to_string(&proc_path) {
+            return Some(val.trim().to_string());
+        }
+    }
+
+    #[cfg(unix)]
+    {
+        if let Ok(out) = Command::new("sysctl").args(["-n", trimmed]).output() {
+            if out.status.success() {
+                return Some(String::from_utf8_lossy(&out.stdout).trim().to_string());
+            }
+        }
+    }
+
+    None
+}
+
+/// Parses `ufw status numbered` output and returns rule indices (sorted descending)
+/// for rules managed by PostureFlow so only existing managed rules are deleted.
+pub fn parse_managed_ufw_rule_numbers(ufw_numbered_output: &str) -> Vec<u32> {
+    let managed_markers = [
+        "PostureFlow",
+        "Profile Interface",
+        "Anti-DNS-Leak",
+        "GSConnect",
+        "LocalSend",
+        "Steam Remote Play",
+        "mDNS",
+        "UPnP",
+        "CUPS",
+        "Dev Server",
+        "Dev Port",
+    ];
+    let mut nums = Vec::new();
+    for line in ufw_numbered_output.lines() {
+        let trimmed = line.trim();
+        if !trimmed.starts_with('[') {
+            continue;
+        }
+        let Some(end_bracket) = trimmed.find(']') else {
+            continue;
+        };
+        let num_str = trimmed[1..end_bracket].trim();
+        let Ok(rule_num) = num_str.parse::<u32>() else {
+            continue;
+        };
+        // Never remove SSH anti-lockout or loopback rules
+        if trimmed.contains("SSH Anti-Lockout") || trimmed.contains(" on lo") {
+            continue;
+        }
+        if managed_markers.iter().any(|m| trimmed.contains(m)) {
+            nums.push(rule_num);
+        }
+    }
+    // Delete from highest rule number downward so lower indices do not shift
+    nums.sort_unstable_by(|a, b| b.cmp(a));
+    nums.dedup();
+    nums
+}
+
 pub fn clean_ufw_custom_rules() {
+    // Fast path: query `ufw status numbered` once and delete only existing PostureFlow-managed rules
+    if let Ok(numbered) = execute("ufw", &["status", "numbered"]) {
+        let rule_nums = parse_managed_ufw_rule_numbers(&numbered);
+        for num in rule_nums {
+            let num_str = num.to_string();
+            let _ = execute("ufw", &["--force", "delete", &num_str]);
+        }
+        return;
+    }
+
+    // Fallback if `ufw status numbered` fails
     let ports = ["3000", "5000", "5173", "8000", "8080", "8888", "9000"];
     for p in ports {
         let _ = execute("ufw", &["delete", "allow", &format!("{}/tcp", p)]);
     }
     let _ = execute("ufw", &["delete", "allow", "3000:3005/tcp"]);
-
-    let home_rules = [
-        ("1714:1764/tcp", "tcp"),
-        ("1714:1764/udp", "udp"),
-        ("53317/tcp", "tcp"),
-        ("53317/udp", "udp"),
-        ("27031:27036/udp", "udp"),
-        ("27036:27037/tcp", "tcp"),
-        ("27040/tcp", "tcp"),
-        ("5353/udp", "udp"),
-        ("1900/udp", "udp"),
-        ("631/tcp", "tcp"),
-    ];
-
-    for (rule, _) in home_rules {
-        let _ = execute("ufw", &["delete", "allow", rule]);
-    }
-
-    // Clean Anti-DNS-Leak drop rules
     let _ = execute("ufw", &["delete", "deny", "out", "53/tcp"]);
     let _ = execute("ufw", &["delete", "deny", "out", "53/udp"]);
 }
@@ -273,23 +336,26 @@ pub fn apply_profile_config(config: &crate::config::ProfileConfig) -> Result<(),
         if clean_iface.contains('+')
             || std::path::Path::new(&format!("/sys/class/net/{}", clean_iface)).exists()
         {
-            let _ = execute("ufw", &["allow", "in", "on", &clean_iface, "comment", "Profile Interface"]);
-            let _ = execute("ufw", &["allow", "out", "on", &clean_iface, "comment", "Profile Interface"]);
+            let _ = execute("ufw", &["allow", "in", "on", &clean_iface, "comment", "PostureFlow Profile Interface"]);
+            let _ = execute("ufw", &["allow", "out", "on", &clean_iface, "comment", "PostureFlow Profile Interface"]);
         }
     }
 
     for rule in &config.firewall.allow_ports {
-        if !rule.comment.is_empty() {
-            let _ = execute("ufw", &["allow", &rule.port, "comment", &rule.comment]);
+        let tagged_comment = if rule.comment.is_empty() {
+            "PostureFlow".to_string()
+        } else if rule.comment.contains("PostureFlow") {
+            rule.comment.clone()
         } else {
-            let _ = execute("ufw", &["allow", &rule.port]);
-        }
+            format!("PostureFlow: {}", rule.comment)
+        };
+        let _ = execute("ufw", &["allow", &rule.port, "comment", &tagged_comment]);
     }
 
     // In travel profile, enforce Anti-DNS-Leak outbound port 53 drop:
     if config.profile.id == "travel" {
-        let _ = execute("ufw", &["deny", "out", "53/tcp", "comment", "Anti-DNS-Leak"]);
-        let _ = execute("ufw", &["deny", "out", "53/udp", "comment", "Anti-DNS-Leak"]);
+        let _ = execute("ufw", &["deny", "out", "53/tcp", "comment", "PostureFlow Anti-DNS-Leak"]);
+        let _ = execute("ufw", &["deny", "out", "53/udp", "comment", "PostureFlow Anti-DNS-Leak"]);
     }
 
     ensure_ssh_safety();
@@ -1187,6 +1253,25 @@ mod tests {
         let json = serde_json::to_string(&rep).unwrap();
         let deserialized: CredentialCloakReport = serde_json::from_str(&json).unwrap();
         assert_eq!(rep, deserialized);
+    }
+
+    #[test]
+    fn test_parse_managed_ufw_rule_numbers_preserves_ssh_and_lo() {
+        let sample = "\
+Status: active
+
+     To                         Action      From
+     --                         ------      ----
+[ 1] Anywhere on lo             ALLOW IN    Anywhere
+[ 2] 22/tcp                     ALLOW IN    Anywhere                   # SSH Anti-Lockout
+[ 3] 8080/tcp                   ALLOW IN    Anywhere                   # PostureFlow: Dev Web
+[ 4] Anywhere on docker0        ALLOW IN    Anywhere                   # PostureFlow Profile Interface
+[ 5] 53/udp                     DENY OUT    Anywhere                   # PostureFlow Anti-DNS-Leak
+[ 6] 443/tcp                    ALLOW IN    Anywhere                   # User Custom HTTPS
+";
+        let nums = parse_managed_ufw_rule_numbers(sample);
+        // Must delete in descending order and preserve lo (1), SSH (2), and user rule (6)
+        assert_eq!(nums, vec![5, 4, 3]);
     }
 }
 

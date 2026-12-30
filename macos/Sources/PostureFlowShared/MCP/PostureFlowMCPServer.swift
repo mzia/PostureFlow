@@ -32,17 +32,29 @@ public final class PostureFlowMCPServer {
         }
     }
 
+    private static let maxLineBytes = 64 * 1024
+    private var readBuffer = Data()
+
     private func readLine(from handle: FileHandle) -> Data? {
-        var buffer = Data()
         while true {
-            let chunk = handle.readData(ofLength: 1)
+            if let newlineIdx = readBuffer.firstIndex(of: 0x0A) {
+                let line = readBuffer.subdata(in: readBuffer.startIndex..<newlineIdx)
+                readBuffer.removeSubrange(readBuffer.startIndex...newlineIdx)
+                return line
+            }
+            if readBuffer.count > Self.maxLineBytes {
+                // Prevent unbounded memory growth on oversized newline-free input
+                readBuffer.removeAll(keepingCapacity: false)
+                return Data()
+            }
+            let chunk = handle.readData(ofLength: 4096)
             if chunk.isEmpty {
-                return buffer.isEmpty ? nil : buffer
+                guard !readBuffer.isEmpty else { return nil }
+                let remaining = readBuffer
+                readBuffer.removeAll(keepingCapacity: false)
+                return remaining
             }
-            if chunk[0] == 0x0A { // \n
-                return buffer
-            }
-            buffer.append(chunk)
+            readBuffer.append(chunk)
         }
     }
 
@@ -277,39 +289,28 @@ public final class PostureFlowMCPServer {
     }
 
     private func toolInspectListeningPorts() -> [String: Any] {
-        let task = Process()
-        task.launchPath = "/usr/sbin/lsof"
-        task.arguments = ["-iTCP", "-sTCP:LISTEN", "-P", "-n"]
+        let result = ProcessRunner.run("/usr/sbin/lsof", arguments: ["-iTCP", "-sTCP:LISTEN", "-P", "-n"])
+        guard result.success else {
+            return makeSuccessContent(text: "Listening ports check unavailable (lsof exit \(result.exitCode))")
+        }
 
-        let pipe = Pipe()
-        task.standardOutput = pipe
-        task.standardError = Pipe()
-
-        do {
-            try task.run()
-            task.waitUntilExit()
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            let output = String(data: data, encoding: .utf8) ?? ""
-
-            var text = "Actively Listening TCP Sockets on macOS:\n"
-            let lines = output.components(separatedBy: "\n").filter { !$0.isEmpty }
-            if lines.count <= 1 {
-                text += "  No listening ports detected. Perimeter fully secured.\n"
-            } else {
-                for line in lines.dropFirst() {
-                    let parts = line.split(separator: " ", omittingEmptySubsequences: true)
-                    if parts.count >= 9 {
-                        let proc = parts[0]
-                        let name = parts[parts.count - 2]
-                        let state = parts[parts.count - 1]
-                        text += "  • \(name) (\(state)) - Process: \(proc)\n"
-                    }
+        let output = result.stdout
+        var text = "Actively Listening TCP Sockets on macOS:\n"
+        let lines = output.components(separatedBy: "\n").filter { !$0.isEmpty }
+        if lines.count <= 1 {
+            text += "  No listening ports detected. Perimeter fully secured.\n"
+        } else {
+            for line in lines.dropFirst() {
+                let parts = line.split(separator: " ", omittingEmptySubsequences: true)
+                if parts.count >= 9 {
+                    let proc = parts[0]
+                    let name = parts[parts.count - 2]
+                    let state = parts[parts.count - 1]
+                    text += "  • \(name) (\(state)) - Process: \(proc)\n"
                 }
             }
-            return makeSuccessContent(text: text)
-        } catch {
-            return makeSuccessContent(text: "Listening ports check: \(error.localizedDescription)")
         }
+        return makeSuccessContent(text: text)
     }
 
     private func toolGetSensorPrivacyStatus() -> [String: Any] {

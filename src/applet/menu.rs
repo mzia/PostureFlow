@@ -3,7 +3,7 @@ use tokio::sync::mpsc;
 use zbus::interface;
 use zbus::zvariant::{Structure, Type, Value};
 use crate::profile::Profile;
-use crate::applet::state::SharedState;
+use crate::applet::state::{MenuTelemetrySnapshot, SharedState};
 
 #[derive(Debug, Clone)]
 pub enum MenuAction {
@@ -44,7 +44,11 @@ impl DbusMenu {
         Self { state, action_tx }
     }
 
-    fn item_props(id: i32, active: Profile) -> Option<HashMap<String, Value<'static>>> {
+    fn item_props(
+        id: i32,
+        active: Profile,
+        telemetry: &MenuTelemetrySnapshot,
+    ) -> Option<HashMap<String, Value<'static>>> {
         let mut props = HashMap::new();
         match id {
             0 => {
@@ -57,20 +61,23 @@ impl DbusMenu {
                 Some(props)
             }
             2 => {
-                let score = crate::inspector::PostureScoreReport::compute();
                 props.insert(
                     "label".to_string(),
-                    Value::from(format!("Active: [{}]  •  Score: {}% [{}]", active.as_str().to_uppercase(), score.total_score, score.letter_grade)),
+                    Value::from(format!(
+                        "Active: [{}]  •  Score: {}% [{}]",
+                        active.as_str().to_uppercase(),
+                        telemetry.score_total,
+                        telemetry.score_grade
+                    )),
                 );
                 props.insert("enabled".to_string(), Value::from(false));
                 Some(props)
             }
             4 => {
-                let pulsar = crate::inspector::pulsarkey::detect_pulsarkey();
-                if pulsar.installed || pulsar.config_found {
+                if telemetry.pulsar_visible {
                     props.insert(
                         "label".to_string(),
-                        Value::from(format!("🔑 PulsarKey: {}", pulsar.summary)),
+                        Value::from(format!("🔑 PulsarKey: {}", telemetry.pulsar_summary)),
                     );
                     props.insert("enabled".to_string(), Value::from(true));
                     Some(props)
@@ -132,60 +139,29 @@ impl DbusMenu {
                 Some(props)
             }
             15 => {
-                let autoflow_cfg = crate::autoflow::load_autoflow_config();
-                let net = crate::autoflow::detect_active_networks();
-                let status_lbl = if autoflow_cfg.enabled {
-                    format!("⚡ Auto-Flow: ACTIVE (SSID: {})", net.current_ssid.as_deref().unwrap_or(&net.primary_type))
-                } else {
-                    "⚡ Auto-Flow: DISABLED (Click to Enable)".to_string()
-                };
-                props.insert("label".to_string(), Value::from(status_lbl));
+                props.insert("label".to_string(), Value::from(telemetry.autoflow_label.clone()));
                 props.insert("toggle-type".to_string(), Value::from("checkmark"));
                 props.insert(
                     "toggle-state".to_string(),
-                    Value::from(if autoflow_cfg.enabled { 1i32 } else { 0i32 }),
+                    Value::from(if telemetry.autoflow_enabled { 1i32 } else { 0i32 }),
                 );
                 Some(props)
             }
             16 => {
-                let triggers_cfg = crate::triggers::load_triggers_config();
-                let running = crate::triggers::scan_running_processes();
-                let matched = crate::triggers::evaluate_triggers(&triggers_cfg, &running);
-                let status_lbl = if !triggers_cfg.enabled {
-                    "🎮 App Triggers: DISABLED (Click to Enable)".to_string()
-                } else if let Some(m) = matched {
-                    format!("🎮 App Trigger: ACTIVE [{}]", m.rule_name)
-                } else {
-                    "🎮 App Triggers: ACTIVE (Watching Processes)".to_string()
-                };
-                props.insert("label".to_string(), Value::from(status_lbl));
+                props.insert("label".to_string(), Value::from(telemetry.triggers_label.clone()));
                 props.insert("toggle-type".to_string(), Value::from("checkmark"));
                 props.insert(
                     "toggle-state".to_string(),
-                    Value::from(if triggers_cfg.enabled { 1i32 } else { 0i32 }),
+                    Value::from(if telemetry.triggers_enabled { 1i32 } else { 0i32 }),
                 );
                 Some(props)
             }
             17 => {
-                let sched_cfg = crate::schedule::load_schedule_config();
-                let now = crate::schedule::get_current_local_time();
-                let battery = crate::schedule::get_battery_status();
-                let decision = crate::schedule::evaluate_schedule(&sched_cfg, &now, &battery);
-                let status_lbl = if !sched_cfg.enabled {
-                    "🕒 Schedule: DISABLED (Click to Enable)".to_string()
-                } else if let Some(crate::schedule::ScheduleDecision::BatteryEmergency { battery_percent, ref target_profile, .. }) = decision {
-                    format!("🔋 Battery Critical ({}%): EMERGENCY [{}]", battery_percent, target_profile.to_uppercase())
-                } else if let Some(crate::schedule::ScheduleDecision::ScheduledShift { ref rule_name, ref target_profile, .. }) = decision {
-                    format!("🕒 Schedule: ACTIVE [{} ➔ {}]", rule_name, target_profile.to_uppercase())
-                } else {
-                    let bat_str = battery.capacity_percent.map(|c| format!("{}%", c)).unwrap_or_else(|| "N/A".to_string());
-                    format!("🕒 Schedule: ACTIVE ({:02}:{:02}, Bat: {})", now.hour, now.minute, bat_str)
-                };
-                props.insert("label".to_string(), Value::from(status_lbl));
+                props.insert("label".to_string(), Value::from(telemetry.schedule_label.clone()));
                 props.insert("toggle-type".to_string(), Value::from("checkmark"));
                 props.insert(
                     "toggle-state".to_string(),
-                    Value::from(if sched_cfg.enabled { 1i32 } else { 0i32 }),
+                    Value::from(if telemetry.schedule_enabled { 1i32 } else { 0i32 }),
                 );
                 Some(props)
             }
@@ -244,17 +220,17 @@ impl DbusMenu {
         _recursion_depth: i32,
         _property_names: Vec<String>,
     ) -> (u32, MenuItemNode) {
-        let (revision, active) = {
+        let (revision, active, telemetry) = {
             let st = self.state.read().await;
-            (st.menu_revision, st.active_profile)
+            (st.menu_revision, st.active_profile, st.telemetry.clone())
         };
 
-        let root_props = Self::item_props(0, active).unwrap_or_default();
+        let root_props = Self::item_props(0, active, &telemetry).unwrap_or_default();
         let child_ids = [1, 2, 4, 3, 10, 11, 12, 13, 15, 16, 17, 20, 21, 24, 22, 23, 25, 30, 31];
         let mut children = Vec::with_capacity(child_ids.len());
 
         for id in child_ids {
-            if let Some(props) = Self::item_props(id, active) {
+            if let Some(props) = Self::item_props(id, active, &telemetry) {
                 let node = MenuItemNode {
                     id,
                     props,
@@ -279,10 +255,13 @@ impl DbusMenu {
         ids: Vec<i32>,
         _property_names: Vec<String>,
     ) -> Vec<(i32, HashMap<String, Value<'static>>)> {
-        let active = self.state.read().await.active_profile;
+        let (active, telemetry) = {
+            let st = self.state.read().await;
+            (st.active_profile, st.telemetry.clone())
+        };
         let mut result = Vec::new();
         for id in ids {
-            if let Some(props) = Self::item_props(id, active) {
+            if let Some(props) = Self::item_props(id, active, &telemetry) {
                 result.push((id, props));
             }
         }
@@ -290,8 +269,11 @@ impl DbusMenu {
     }
 
     async fn get_property(&self, id: i32, name: String) -> Value<'static> {
-        let active = self.state.read().await.active_profile;
-        if let Some(props) = Self::item_props(id, active) {
+        let (active, telemetry) = {
+            let st = self.state.read().await;
+            (st.active_profile, st.telemetry.clone())
+        };
+        if let Some(props) = Self::item_props(id, active, &telemetry) {
             for (k, v) in props {
                 if k == name {
                     return v;

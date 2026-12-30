@@ -88,32 +88,18 @@ public struct YubikeyTetherStateEvaluator {
 
 /// System-level USB discovery for macOS
 public struct YubikeyDetector {
-    /// Scans macOS USB bus using system_profiler or sysfs inspection
+    /// Scans macOS USB bus using system_profiler (deadlock-free pipe draining)
     public static func detectYubikeys() -> [YubikeyDevice] {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/sbin/system_profiler")
-        process.arguments = ["SPUSBDataType", "-json"]
-
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        process.standardError = Pipe()
-
-        do {
-            try process.run()
-            process.waitUntilExit()
-
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let usbData = json["SPUSBDataType"] as? [[String: Any]] else {
-                return []
-            }
-
-            var devices: [YubikeyDevice] = []
-            parseUSBTree(items: usbData, into: &devices)
-            return devices
-        } catch {
+        let result = ProcessRunner.run("/usr/sbin/system_profiler", arguments: ["SPUSBDataType", "-json"])
+        guard result.success,
+              let json = try? JSONSerialization.jsonObject(with: result.stdoutData) as? [String: Any],
+              let usbData = json["SPUSBDataType"] as? [[String: Any]] else {
             return []
         }
+
+        var devices: [YubikeyDevice] = []
+        parseUSBTree(items: usbData, into: &devices)
+        return devices
     }
 
     private static func parseUSBTree(items: [[String: Any]], into results: inout [YubikeyDevice]) {

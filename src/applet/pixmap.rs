@@ -1,12 +1,28 @@
+use std::sync::OnceLock;
 use crate::profile::Profile;
 
-/// Generates a set of ARGB32 pixmaps (network byte order / Big Endian)
+static HOME_PIXMAPS: OnceLock<Vec<(i32, i32, Vec<u8>)>> = OnceLock::new();
+static WORK_PIXMAPS: OnceLock<Vec<(i32, i32, Vec<u8>)>> = OnceLock::new();
+static DEV_PIXMAPS: OnceLock<Vec<(i32, i32, Vec<u8>)>> = OnceLock::new();
+static TRAVEL_PIXMAPS: OnceLock<Vec<(i32, i32, Vec<u8>)>> = OnceLock::new();
+
+/// Returns cached ARGB32 pixmaps (network byte order / Big Endian)
 /// compatible with org.kde.StatusNotifierItem across COSMIC and GNOME AppIndicator.
 pub fn get_icon_pixmap(profile: Profile) -> Vec<(i32, i32, Vec<u8>)> {
-    vec![
-        render_pixmap(profile, 24, 24),
-        render_pixmap(profile, 32, 32),
-    ]
+    let cache = match profile {
+        Profile::Home => &HOME_PIXMAPS,
+        Profile::Work => &WORK_PIXMAPS,
+        Profile::Dev => &DEV_PIXMAPS,
+        Profile::Travel => &TRAVEL_PIXMAPS,
+    };
+    cache
+        .get_or_init(|| {
+            vec![
+                render_pixmap(profile, 24, 24),
+                render_pixmap(profile, 32, 32),
+            ]
+        })
+        .clone()
 }
 
 fn render_pixmap(profile: Profile, width: i32, height: i32) -> (i32, i32, Vec<u8>) {

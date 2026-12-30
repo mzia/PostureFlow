@@ -1,90 +1,109 @@
 import Foundation
 import PostureFlowShared
 
-/// Background presence monitor for YubiKey physical hardware tokens on macOS
+/// Background presence monitor for YubiKey physical hardware tokens on macOS.
+/// Uses a `DispatchSourceTimer` on a background queue and only polls when enabled,
+/// avoiding main-thread blocking and `Timer` retain leaks in `deinit`.
 public final class YubiKeyTetherMonitor: @unchecked Sendable {
-    private var timer: Timer?
+    private var timer: DispatchSourceTimer?
     private let queue = DispatchQueue(label: "com.postureflow.yubikeytether", qos: .utility)
     private var wasPresent: Bool = false
     private var savedProfileBeforeDemote: PostureMode?
     private var config: YubikeyTetherConfig = YubikeyTetherConfig()
+    private var interval: TimeInterval = 2.0
+    private var onAction: (@Sendable (YubiKeyTetherAction) -> Void)?
 
     public init() {}
 
-    /// Starts polling USB presence every `interval` seconds (default 2s)
+    /// Starts monitoring USB presence off the main thread whenever `config.enabled` is true.
     public func start(
         interval: TimeInterval = 2.0,
         config: YubikeyTetherConfig,
         onAction: @escaping @Sendable (YubiKeyTetherAction) -> Void
     ) {
-        stop()
-
-        self.config = config
-
-        // Initial detection
-        let initialDevices = YubikeyDetector.detectYubikeys()
-        self.wasPresent = !initialDevices.isEmpty
-
-        DispatchQueue.main.async { [weak self] in
+        queue.async { [weak self] in
             guard let self = self else { return }
-            self.timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
-                guard let self = self else { return }
-                self.queue.async {
-                    let config = self.config
-                    guard config.enabled else { return }
-
-                    let currentDevices = YubikeyDetector.detectYubikeys()
-                    let isPresent: Bool
-                    if let targetSerial = config.targetSerial, !targetSerial.isEmpty {
-                        isPresent = currentDevices.contains { $0.serial == targetSerial }
-                    } else {
-                        isPresent = !currentDevices.isEmpty
-                    }
-
-                    let action = YubikeyTetherStateEvaluator.evaluateTransition(
-                        wasPresent: self.wasPresent,
-                        isPresent: isPresent,
-                        config: config,
-                        savedProfileBeforeDemote: self.savedProfileBeforeDemote
-                    )
-
-                    self.wasPresent = isPresent
-
-                    switch action {
-                    case .lockAndDemote:
-                        onAction(action)
-                    case .restore:
-                        self.savedProfileBeforeDemote = nil
-                        onAction(action)
-                    case .none:
-                        break
-                    }
-                }
-            }
+            self.interval = max(1.0, interval)
+            self.config = config
+            self.onAction = onAction
+            self.reconcileTimerLocked()
         }
     }
 
-    /// Updates active tethering configuration dynamically without recreating the timer
+    /// Updates active tethering configuration dynamically, starting or pausing polling as needed.
     public func update(config: YubikeyTetherConfig) {
-        self.queue.async {
+        queue.async { [weak self] in
+            guard let self = self else { return }
             self.config = config
+            self.reconcileTimerLocked()
         }
     }
 
     public func setSavedProfileBeforeDemote(_ profile: PostureMode?) {
-        self.queue.async {
-            self.savedProfileBeforeDemote = profile
+        queue.async { [weak self] in
+            self?.savedProfileBeforeDemote = profile
         }
     }
 
     public func stop() {
-        DispatchQueue.main.async { [weak self] in
-            self?.timer?.invalidate()
-            self?.timer = nil
+        queue.async { [weak self] in
+            self?.cancelTimerLocked()
         }
     }
 
+    private func isTargetPresent(_ devices: [YubikeyDevice], config: YubikeyTetherConfig) -> Bool {
+        if let targetSerial = config.targetSerial, !targetSerial.isEmpty {
+            return devices.contains { $0.serial == targetSerial }
+        }
+        return !devices.isEmpty
+    }
+
+    private func reconcileTimerLocked() {
+        cancelTimerLocked()
+        guard config.enabled else { return }
+
+        // Initial presence check off the main thread using targetSerial filter
+        let initialDevices = YubikeyDetector.detectYubikeys()
+        self.wasPresent = isTargetPresent(initialDevices, config: config)
+
+        let source = DispatchSource.makeTimerSource(queue: queue)
+        source.schedule(deadline: .now() + interval, repeating: interval)
+        source.setEventHandler { [weak self] in
+            guard let self = self, self.config.enabled else { return }
+
+            let currentDevices = YubikeyDetector.detectYubikeys()
+            let isPresent = self.isTargetPresent(currentDevices, config: self.config)
+
+            let action = YubikeyTetherStateEvaluator.evaluateTransition(
+                wasPresent: self.wasPresent,
+                isPresent: isPresent,
+                config: self.config,
+                savedProfileBeforeDemote: self.savedProfileBeforeDemote
+            )
+
+            self.wasPresent = isPresent
+
+            switch action {
+            case .lockAndDemote:
+                self.onAction?(action)
+            case .restore:
+                self.savedProfileBeforeDemote = nil
+                self.onAction?(action)
+            case .none:
+                break
+            }
+        }
+        self.timer = source
+        source.resume()
+    }
+
+    private func cancelTimerLocked() {
+        timer?.cancel()
+        timer = nil
+    }
+
     deinit {
-        stop()
+        timer?.cancel()
+        timer = nil
     }
 }
