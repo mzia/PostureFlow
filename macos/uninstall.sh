@@ -17,8 +17,15 @@ if [ "$EUID" -ne 0 ]; then
     exit 1
 fi
 
-# 1. Terminate and unregister background service
-echo -e "${YELLOW}[1/4] Stopping background service...${NC}"
+REAL_USER="${SUDO_USER:-$USER}"
+USER_HOME=""
+if [ -n "$REAL_USER" ] && [[ "$REAL_USER" =~ ^[a-zA-Z0-9._-]+$ ]]; then
+    USER_HOME=$(dscl . -read "/Users/$REAL_USER" NFSHomeDirectory 2>/dev/null | awk '{print $2}' || true)
+fi
+
+# 1. Terminate running app and unregister background helper service
+echo -e "${YELLOW}[1/4] Stopping PostureFlow app and background helper...${NC}"
+pkill -x PostureFlowApp 2>/dev/null || true
 launchctl bootout system /Library/LaunchDaemons/com.postureflow.helper.plist 2>/dev/null || true
 launchctl bootout system /Library/LaunchDaemons/io.github.mzia.postureflow.helper.plist 2>/dev/null || true
 rm -f /Library/LaunchDaemons/com.postureflow.helper.plist /Library/LaunchDaemons/io.github.mzia.postureflow.helper.plist
@@ -26,18 +33,24 @@ rm -f /Library/PrivilegedHelperTools/com.postureflow.helper /Library/PrivilegedH
 
 # 2. Flush PostureFlow packet filter anchors
 echo -e "${YELLOW}[2/4] Resetting pfctl firewall rules...${NC}"
+pfctl -a "com.postureflow" -F all 2>/dev/null || true
 pfctl -a "com.postureflow/*" -F all 2>/dev/null || true
 pfctl -a "postureflow/*" -F all 2>/dev/null || true
 rm -f /etc/pf.anchors/com.postureflow 2>/dev/null || true
 
-# 3. Remove CLI binary and App
+# 3. Remove CLI binaries and Applications (both system-wide and user-level)
 echo -e "${YELLOW}[3/4] Removing binaries and Application...${NC}"
 rm -f /usr/local/bin/postureflow
 rm -rf /Applications/PostureFlow.app
+if [ -n "$USER_HOME" ] && [ -d "$USER_HOME" ]; then
+    rm -f "$USER_HOME/.local/bin/postureflow"
+    rm -rf "$USER_HOME/Applications/PostureFlow.app"
+fi
 
-# 4. Clean Application Support
-echo -e "${YELLOW}[4/4] Removing system state...${NC}"
+# 4. Clean Application Support & Logs
+echo -e "${YELLOW}[4/4] Removing system state and logs...${NC}"
 rm -rf "/Library/Application Support/PostureFlow"
+rm -f /var/log/postureflow.log
 
 echo -e "${GREEN}==========================================================${NC}"
 echo -e "${GREEN} PostureFlow has been completely removed from macOS.      ${NC}"

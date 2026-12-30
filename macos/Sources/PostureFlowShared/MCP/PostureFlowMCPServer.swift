@@ -275,7 +275,8 @@ public final class PostureFlowMCPServer {
 
         var text = "=== PostureFlow macOS Security Audit ===\nTotal Score: \(score.score)/100 (Grade: \(score.grade))\n\nScore Breakdown:\n"
         for (category, points) in score.breakdown.sorted(by: { $0.key < $1.key }) {
-            text += "  • \(category): +\(points) pts\n"
+            let sign = points >= 0 ? "+" : ""
+            text += "  • \(category): \(sign)\(points) pts\n"
         }
 
         if !score.recommendations.isEmpty {

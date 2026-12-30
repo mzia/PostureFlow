@@ -6,6 +6,13 @@ on:
   pull_request:
     branches: [ main ]
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -17,19 +24,30 @@ jobs:
       - name: Install system dependencies
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq ufw man-db dbus libdbus-1-dev libglib2.0-bin
+          sudo apt-get install -y -qq ufw man-db dbus libdbus-1-dev libglib2.0-bin shellcheck
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Verify Shellcheck syntax
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Verify Shell Syntax & Lint
         run: |
-          bash -n bin/postureflow
-          bash -n install.sh
-          bash -n uninstall.sh
-          bash -n tests/test_safety.sh
-          bash -n tests/test_dbus.sh
-          bash -n tests/test_applet.sh
+          for script in \
+            bin/postureflow \
+            install.sh \
+            uninstall.sh \
+            macos/install.sh \
+            macos/uninstall.sh \
+            scripts/build_deb.sh \
+            scripts/build_flatpak.sh \
+            tests/test_safety.sh \
+            tests/test_dbus.sh \
+            tests/test_applet.sh; do
+            bash -n "$script"
+          done
+          shellcheck -S error bin/postureflow install.sh uninstall.sh macos/install.sh macos/uninstall.sh scripts/build_deb.sh scripts/build_flatpak.sh
 
       - name: Run Anti-Lockout Test Suite
         run: |

@@ -258,9 +258,13 @@ check_evil_twin() {
             bssid=$(echo "$active_wifi" | cut -d: -f3-)
             echo -e "  • Active SSID:  ${BOLD}$ssid${NC}"
             echo -e "  • Active BSSID: ${BOLD}$bssid${NC}"
-            local gw_mac
-            gw_mac=$(ip neigh show 2>/dev/null | grep "router\|REACHABLE" | awk '{print $5}' | head -n1 || echo "N/A")
-            echo -e "  • Gateway MAC:  ${BOLD}$gw_mac${NC}"
+            local gw_ip
+            gw_ip=$(ip route show default 2>/dev/null | awk '/default/ {print $3; exit}' || true)
+            local gw_mac="N/A"
+            if [ -n "$gw_ip" ]; then
+                gw_mac=$(ip neigh show "$gw_ip" 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="lladdr") {print $(i+1); exit}}' || echo "N/A")
+            fi
+            echo -e "  • Gateway MAC:  ${BOLD}${gw_mac:-N/A}${NC}"
         else
             echo "  (No active Wi-Fi connection detected)"
         fi
@@ -631,6 +635,14 @@ reset_to_defaults() {
     log_success "System security and power restored to factory Pop!_OS defaults!"
 }
 
+find_daemon_bin() {
+    if [ -x "$SCRIPT_DIR/../target/release/postureflow-daemon" ]; then
+        echo "$SCRIPT_DIR/../target/release/postureflow-daemon"
+    elif command -v postureflow-daemon >/dev/null 2>&1; then
+        command -v postureflow-daemon
+    fi
+}
+
 case "${1:-}" in
     -v|--version)
         echo "postureflow version $VERSION"
@@ -691,6 +703,10 @@ case "${1:-}" in
             log_error "Please run with sudo: sudo postureflow --home"
             exit 1
         fi
+        DAEMON_BIN=$(find_daemon_bin || true)
+        if [ -n "$DAEMON_BIN" ]; then
+            exec "$DAEMON_BIN" --home
+        fi
         apply_home_profile
         exit 0
         ;;
@@ -698,6 +714,10 @@ case "${1:-}" in
         if [ "$EUID" -ne 0 ]; then
             log_error "Please run with sudo: sudo postureflow --work"
             exit 1
+        fi
+        DAEMON_BIN=$(find_daemon_bin || true)
+        if [ -n "$DAEMON_BIN" ]; then
+            exec "$DAEMON_BIN" --work
         fi
         apply_work_profile
         exit 0
@@ -707,6 +727,10 @@ case "${1:-}" in
             log_error "Please run with sudo: sudo postureflow --dev"
             exit 1
         fi
+        DAEMON_BIN=$(find_daemon_bin || true)
+        if [ -n "$DAEMON_BIN" ]; then
+            exec "$DAEMON_BIN" --dev
+        fi
         apply_dev_profile
         exit 0
         ;;
@@ -715,8 +739,34 @@ case "${1:-}" in
             log_error "Please run with sudo: sudo postureflow --travel"
             exit 1
         fi
+        DAEMON_BIN=$(find_daemon_bin || true)
+        if [ -n "$DAEMON_BIN" ]; then
+            exec "$DAEMON_BIN" --travel
+        fi
         apply_travel_profile
         exit 0
+        ;;
+    -p|--profile)
+        if [ "$EUID" -ne 0 ]; then
+            log_error "Please run with sudo: sudo postureflow --profile <id>"
+            exit 1
+        fi
+        DAEMON_BIN=$(find_daemon_bin || true)
+        if [ -n "$DAEMON_BIN" ]; then
+            exec "$DAEMON_BIN" --profile "${2:-}"
+        else
+            log_error "postureflow-daemon binary required for custom profiles"
+            exit 1
+        fi
+        ;;
+    --kill-sensors|--restore-sensors|--sensors-status|--tether-status|--honeypot-status|-P|--pulsar)
+        DAEMON_BIN=$(find_daemon_bin || true)
+        if [ -n "$DAEMON_BIN" ]; then
+            exec "$DAEMON_BIN" "$1"
+        else
+            log_error "postureflow-daemon binary required for $1"
+            exit 1
+        fi
         ;;
     --score)
         if [ -x "$SCRIPT_DIR/../target/release/postureflow-daemon" ]; then
@@ -785,6 +835,10 @@ case "${1:-}" in
         if [ "$EUID" -ne 0 ]; then
             log_error "Please run with sudo: sudo postureflow --reset"
             exit 1
+        fi
+        DAEMON_BIN=$(find_daemon_bin || true)
+        if [ -n "$DAEMON_BIN" ]; then
+            exec "$DAEMON_BIN" --reset
         fi
         reset_to_defaults
         exit 0
@@ -872,7 +926,7 @@ case "${1:-}" in
             exit 1
         fi
         ;;
-    *)
+    "")
         show_status
         echo ""
         echo "To change profile, run:"
@@ -890,8 +944,13 @@ case "${1:-}" in
         echo "  postureflow --dns-status     # Encrypted DNS & Anti-DNS-Leak status"
         echo "  postureflow --triggers       # Check app-aware dynamic trigger status"
         echo "  postureflow --schedule       # Circadian time-of-day schedule & battery"
+        echo "  postureflow --pulsar         # Inspect PulsarKey FIDO2 hardware identity"
         echo "  postureflow --check-update   # Check origin for cross-machine commits"
         echo "  postureflow --update         # Pull latest commits from origin/main"
         exit 0
+        ;;
+    *)
+        log_error "Unknown option: '$1'. Run 'postureflow --help' for usage."
+        exit 1
         ;;
 esac

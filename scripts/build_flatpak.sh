@@ -55,7 +55,7 @@ echo "[*] Step 3: Generating Flatpak Cargo dependency sources..."
 python3 "$SCRIPT_DIR/generate_cargo_sources.py" "$REPO_ROOT/Cargo.lock" -o "$REPO_ROOT/cargo-sources.json"
 
 # 4. Check Flatpak Runtime & SDK
-RUNTIME_VERSION="24.08"
+RUNTIME_VERSION="25.08"
 echo "[*] Step 4: Checking org.freedesktop.Platform & Sdk ($RUNTIME_VERSION)..."
 
 SDK_INSTALLED=1
@@ -70,7 +70,7 @@ if ! flatpak info "org.freedesktop.Sdk.Extension.rust-stable//${RUNTIME_VERSION}
 fi
 
 if [ "$SDK_INSTALLED" -eq 0 ]; then
-    echo -e "${YELLOW}[!] Required Flatpak runtimes (24.08) are not installed.${NC}"
+    echo -e "${YELLOW}[!] Required Flatpak runtimes (${RUNTIME_VERSION}) are not installed.${NC}"
     echo "    To install runtimes from Flathub:"
     echo "    flatpak install -y flathub org.freedesktop.Platform//${RUNTIME_VERSION} org.freedesktop.Sdk//${RUNTIME_VERSION} org.freedesktop.Sdk.Extension.rust-stable//${RUNTIME_VERSION}"
     if [[ "${1:-}" != "--force" ]] && [[ "${CI:-}" != "true" ]]; then

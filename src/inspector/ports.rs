@@ -199,9 +199,10 @@ fn parse_ip_and_port(addr: &str) -> Option<(String, u16)> {
 
 fn is_loopback(ip: &str) -> bool {
     ip.starts_with("127.")
+        || ip.starts_with("::ffff:127.")
         || ip == "::1"
         || ip == "localhost"
-        || ip.contains("%lo")
+        || ip.ends_with("%lo")
 }
 
 fn parse_process_info(users_str: &str) -> (String, Option<u32>) {

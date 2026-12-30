@@ -43,6 +43,23 @@ public struct PostureConfig: Codable, Sendable {
         self.globalShortcutsEnabled = globalShortcutsEnabled
     }
 
+    /// Resilient decoder using `decodeIfPresent` so adding future config keys never wipes saved settings.
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.activeProfile = try container.decodeIfPresent(PostureMode.self, forKey: .activeProfile) ?? .work
+        self.autoFlowEnabled = try container.decodeIfPresent(Bool.self, forKey: .autoFlowEnabled) ?? true
+        self.triggersEnabled = try container.decodeIfPresent(Bool.self, forKey: .triggersEnabled) ?? true
+        self.circadianEnabled = try container.decodeIfPresent(Bool.self, forKey: .circadianEnabled) ?? false
+        self.whitelistedSSIDs = try container.decodeIfPresent([String: PostureMode].self, forKey: .whitelistedSSIDs) ?? [:]
+        self.appTriggers = try container.decodeIfPresent([String: PostureMode].self, forKey: .appTriggers) ?? Self.defaultAppTriggers
+        self.devPorts = try container.decodeIfPresent([Int].self, forKey: .devPorts) ?? [3000, 5173, 8000, 8080]
+        self.hardwareDefense = try container.decodeIfPresent(HardwareDefenseConfig.self, forKey: .hardwareDefense) ?? HardwareDefenseConfig()
+        self.trustedNetworks = try container.decodeIfPresent([String: NetworkFingerprint].self, forKey: .trustedNetworks) ?? [:]
+        self.credentialCloaking = try container.decodeIfPresent(CredentialCloakConfig.self, forKey: .credentialCloaking) ?? CredentialCloakConfig()
+        self.encryptedDNS = try container.decodeIfPresent(EncryptedDNSConfig.self, forKey: .encryptedDNS) ?? EncryptedDNSConfig()
+        self.globalShortcutsEnabled = try container.decodeIfPresent(Bool.self, forKey: .globalShortcutsEnabled) ?? true
+    }
+
     /// Standard macOS bundle identifiers mapped to postures
     public static var defaultAppTriggers: [String: PostureMode] {
         return [

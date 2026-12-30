@@ -243,9 +243,10 @@ private struct OverviewDetailView: View {
 
                                 Spacer()
 
-                                Text("+\(state.postureScore.breakdown[key] ?? 0)")
+                                let pts = state.postureScore.breakdown[key] ?? 0
+                                Text(pts >= 0 ? "+\(pts)" : "\(pts)")
                                     .font(.system(size: 11.5, weight: .bold))
-                                    .foregroundColor(.secondary)
+                                    .foregroundColor(pts >= 0 ? .secondary : .red)
                             }
                             .padding(7)
                             .background(Color(NSColor.controlBackgroundColor).opacity(0.5))

@@ -55,7 +55,7 @@ impl Default for BatteryEmergencyConfig {
             threshold_percent: 15,
             target_profile: "travel".to_string(),
             force_cpu_epp: Some("power".to_string()),
-            disable_bluetooth: false,
+            disable_bluetooth: true,
             auto_recover_on_ac: true,
         }
     }
@@ -225,13 +225,16 @@ pub fn get_current_local_time() -> LocalTime {
         let t = libc::time(std::ptr::null_mut());
         let mut tm: libc::tm = std::mem::zeroed();
         #[cfg(unix)]
-        libc::localtime_r(&t, &mut tm);
+        let ok = !libc::localtime_r(&t, &mut tm).is_null();
         #[cfg(windows)]
-        libc::localtime_s(&mut tm, &t);
+        let ok = libc::localtime_s(&mut tm, &t) == 0;
+        if !ok {
+            return LocalTime { hour: 0, minute: 0, weekday: 0 };
+        }
         LocalTime {
-            hour: tm.tm_hour as u32,
-            minute: tm.tm_min as u32,
-            weekday: tm.tm_wday as u32,
+            hour: tm.tm_hour.clamp(0, 23) as u32,
+            minute: tm.tm_min.clamp(0, 59) as u32,
+            weekday: tm.tm_wday.clamp(0, 6) as u32,
         }
     }
 }
@@ -252,7 +255,9 @@ pub fn get_battery_status() -> BatteryInfo {
 
     let sys_power = PathBuf::from("/sys/class/power_supply");
     if let Ok(entries) = fs::read_dir(&sys_power) {
-        for entry in entries.flatten() {
+        let mut sorted_entries: Vec<_> = entries.flatten().collect();
+        sorted_entries.sort_by_key(|e| e.file_name());
+        for entry in sorted_entries {
             let path = entry.path();
             let name = entry.file_name().to_string_lossy().to_string();
 
@@ -338,18 +343,31 @@ pub fn evaluate_schedule(
         }
     }
 
-    // 2. Normal Time-of-Day Schedule Windows
+    // 2. Normal Time-of-Day Schedule Windows (properly handles midnight-crossing weekday shifts)
     let tod = TimeOfDay { hour: now.hour, minute: now.minute };
+    let now_mins = tod.to_minutes();
+    let prev_weekday = (now.weekday + 6) % 7;
+
     for rule in &cfg.schedules {
-        if matches_weekday(now.weekday, &rule.days) {
-            if let (Some(start), Some(end)) = (TimeOfDay::parse(&rule.start_time), TimeOfDay::parse(&rule.end_time)) {
-                if is_time_in_range(tod, start, end) {
-                    return Some(ScheduleDecision::ScheduledShift {
-                        rule_name: rule.name.clone(),
-                        target_profile: rule.target_profile.clone(),
-                        window: format!("{}-{}", rule.start_time, rule.end_time),
-                    });
-                }
+        if let (Some(start), Some(end)) = (TimeOfDay::parse(&rule.start_time), TimeOfDay::parse(&rule.end_time)) {
+            let start_mins = start.to_minutes();
+            let end_mins = end.to_minutes();
+
+            let active = if start_mins <= end_mins {
+                matches_weekday(now.weekday, &rule.days) && now_mins >= start_mins && now_mins < end_mins
+            } else {
+                // Midnight-crossing window (e.g. Mon-Fri 23:00-07:00):
+                // Evening portion matches today's weekday; early-morning portion matches yesterday's weekday.
+                (now_mins >= start_mins && matches_weekday(now.weekday, &rule.days))
+                    || (now_mins < end_mins && matches_weekday(prev_weekday, &rule.days))
+            };
+
+            if active {
+                return Some(ScheduleDecision::ScheduledShift {
+                    rule_name: rule.name.clone(),
+                    target_profile: rule.target_profile.clone(),
+                    window: format!("{}-{}", rule.start_time, rule.end_time),
+                });
             }
         }
     }
@@ -545,6 +563,31 @@ pub mod tests {
             }
             _ => panic!("Expected ScheduledShift to 'work' profile, got: {:?}", decision),
         }
+    }
+
+    #[test]
+    fn test_midnight_crossover_weekday_boundaries() {
+        let cfg = CircadianConfig {
+            enabled: true,
+            check_interval_seconds: 60,
+            battery_emergency: BatteryEmergencyConfig { enabled: false, ..Default::default() },
+            schedules: vec![ScheduleWindow {
+                name: "Weeknight Quiet".to_string(),
+                days: vec!["Mon".into(), "Tue".into(), "Wed".into(), "Thu".into(), "Fri".into()],
+                start_time: "23:00".to_string(),
+                end_time: "07:00".to_string(),
+                target_profile: "home".to_string(),
+                comment: None,
+            }],
+        };
+        let bat = BatteryInfo::default();
+
+        // Friday (5) 23:30 -> matches
+        assert!(evaluate_schedule(&cfg, &LocalTime { hour: 23, minute: 30, weekday: 5 }, &bat).is_some());
+        // Saturday (6) 02:00 -> carries over from Friday night -> matches
+        assert!(evaluate_schedule(&cfg, &LocalTime { hour: 2, minute: 0, weekday: 6 }, &bat).is_some());
+        // Monday (1) 02:00 -> carries over from Sunday (0), NOT in Mon-Fri -> does NOT match
+        assert!(evaluate_schedule(&cfg, &LocalTime { hour: 2, minute: 0, weekday: 1 }, &bat).is_none());
     }
 
     #[test]

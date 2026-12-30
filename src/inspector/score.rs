@@ -243,17 +243,8 @@ fn check_ufw_status() -> (bool, bool) {
         }
     }
 
-    // Secondary check: iptables rules or systemctl is-active
-    let svc = Command::new("systemctl")
-        .args(["is-active", "ufw"])
-        .output();
-    if let Ok(s_out) = svc {
-        let st = String::from_utf8_lossy(&s_out.stdout).trim().to_string();
-        if st == "active" {
-            return (true, true);
-        }
-    }
-
+    // Do NOT fall back to `systemctl is-active ufw` because ufw.service uses RemainAfterExit=yes
+    // and reports "active" even when UFW itself is disabled.
     (false, false)
 }
 
