@@ -43,6 +43,7 @@ mkdir -p "$STAGE_DIR/usr/bin"
 mkdir -p "$STAGE_DIR/lib/systemd/system"
 mkdir -p "$STAGE_DIR/usr/lib/systemd/user"
 mkdir -p "$STAGE_DIR/usr/share/applications"
+mkdir -p "$STAGE_DIR/etc/xdg/autostart"
 mkdir -p "$STAGE_DIR/usr/share/icons/hicolor/scalable/apps"
 mkdir -p "$STAGE_DIR/usr/share/icons/hicolor/scalable/status"
 mkdir -p "$STAGE_DIR/usr/share/pixmaps"
@@ -56,13 +57,12 @@ mkdir -p "$STAGE_DIR/etc/apt/apt.conf.d"
 mkdir -p "$STAGE_DIR/etc/postureflow/profiles.d"
 mkdir -p "$DIST_DIR"
 
-# 3. Copy Binaries & Applet Symlinks
+# 3. Copy Binaries
 install -m 755 "$REPO_ROOT/bin/postureflow" "$STAGE_DIR/usr/bin/postureflow"
 
 install -m 755 "$REPO_ROOT/target/release/postureflow-daemon" "$STAGE_DIR/usr/bin/postureflow-daemon"
 
 install -m 755 "$REPO_ROOT/target/release/postureflow-applet" "$STAGE_DIR/usr/bin/postureflow-applet"
-ln -sf postureflow-applet "$STAGE_DIR/usr/bin/cosmic-applet-postureflow"
 
 install -m 755 "$REPO_ROOT/target/release/postureflow-gui" "$STAGE_DIR/usr/bin/postureflow-gui"
 
@@ -79,6 +79,7 @@ install -m 644 "$REPO_ROOT/data/postureflow-applet.service" "$STAGE_DIR/usr/lib/
 
 install -m 644 "$REPO_ROOT/data/io.github.mzia.PostureFlow.desktop" "$STAGE_DIR/usr/share/applications/io.github.mzia.PostureFlow.desktop"
 install -m 644 "$REPO_ROOT/data/io.github.mzia.PostureFlow.Applet.desktop" "$STAGE_DIR/usr/share/applications/io.github.mzia.PostureFlow.Applet.desktop"
+install -m 644 "$REPO_ROOT/data/io.github.mzia.PostureFlow.Applet.desktop" "$STAGE_DIR/etc/xdg/autostart/io.github.mzia.PostureFlow.Applet.desktop"
 
 install -m 644 "$REPO_ROOT/data/icons/io.github.mzia.PostureFlow.svg" "$STAGE_DIR/usr/share/icons/hicolor/scalable/apps/io.github.mzia.PostureFlow.svg"
 install -m 644 "$REPO_ROOT/data/icons/postureflow-home-symbolic.svg" "$STAGE_DIR/usr/share/icons/hicolor/scalable/status/postureflow-home-symbolic.svg"
@@ -121,6 +122,7 @@ Version: ${VERSION}
 Architecture: ${ARCH}
 Maintainer: M. Zia <https://github.com/mzia/PostureFlow>
 Depends: ufw (>= 0.36), dbus, polkitd | policykit-1
+Recommends: power-profiles-daemon, gnome-shell-extension-ubuntu-appindicators | gnome-shell-extension-appindicator, libnotify-bin
 Conflicts: pop-profile (<= ${VERSION})
 Replaces: pop-profile (<= ${VERSION})
 Section: utils
@@ -129,8 +131,8 @@ Homepage: https://github.com/mzia/PostureFlow
 Description: Dynamic security posture, hardware power, and lifestyle workflow orchestrator
  PostureFlow dynamically bridges the gap between paranoid security,
  frictionless software engineering, and casual entertainment on
- Linux and Pop!_OS laptops. Includes a native Rust D-Bus daemon,
- status bar applet, GUI settings, and Polkit policy.
+ Ubuntu and Debian Linux laptops. Includes a native Rust D-Bus daemon,
+ GNOME/AppIndicator system tray applet, GUI settings, and Polkit policy.
 EOF
 chmod 644 "$STAGE_DIR/DEBIAN/control"
 

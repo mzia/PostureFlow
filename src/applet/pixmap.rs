@@ -7,7 +7,7 @@ static DEV_PIXMAPS: OnceLock<Vec<(i32, i32, Vec<u8>)>> = OnceLock::new();
 static TRAVEL_PIXMAPS: OnceLock<Vec<(i32, i32, Vec<u8>)>> = OnceLock::new();
 
 /// Returns cached ARGB32 pixmaps (network byte order / Big Endian)
-/// compatible with org.kde.StatusNotifierItem across COSMIC and GNOME AppIndicator.
+/// compatible with org.kde.StatusNotifierItem on Ubuntu GNOME AppIndicator and Freedesktop trays.
 pub fn get_icon_pixmap(profile: Profile) -> Vec<(i32, i32, Vec<u8>)> {
     let cache = match profile {
         Profile::Home => &HOME_PIXMAPS,

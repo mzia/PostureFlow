@@ -45,10 +45,10 @@ fi
 
 # Revert system settings to factory defaults
 if [ -x /usr/bin/postureflow ]; then
-    echo "[*] Reverting firewall and sysctl settings to Pop!_OS defaults..."
+    echo "[*] Reverting firewall and sysctl settings to Ubuntu / Linux defaults..."
     /usr/bin/postureflow --reset || true
 elif [ -x /usr/local/bin/postureflow ]; then
-    echo "[*] Reverting firewall and sysctl settings to Pop!_OS defaults..."
+    echo "[*] Reverting firewall and sysctl settings to Ubuntu / Linux defaults..."
     /usr/local/bin/postureflow --reset || true
 fi
 

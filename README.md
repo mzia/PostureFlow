@@ -4,7 +4,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT)
 [![Rust: 1.80+](https://img.shields.io/badge/Rust-1.80%2B-red.svg)](https://www.rust-lang.org)
 [![Swift: 5.9+](https://img.shields.io/badge/Swift-5.9%2B-orange.svg)](macos/README.md)
-[![OS: Linux](https://img.shields.io/badge/Linux-Pop!__OS%20%7C%20COSMIC%20%7C%20Ubuntu-orange.svg)](https://system76.com/pop)
+[![OS: Linux](https://img.shields.io/badge/Linux-Ubuntu%2024.04%2B%20%7C%20Debian%20%7C%20GNOME-E95420.svg)](https://ubuntu.com)
 [![OS: macOS](https://img.shields.io/badge/macOS-Apple%20Silicon%20%7C%20Ventura%20--%20macOS%2027-black.svg)](macos/README.md)
 [![Hardware: Framework Laptop](https://img.shields.io/badge/Hardware-Framework%20Laptop-black.svg)](https://frame.work)
 
@@ -34,13 +34,14 @@ Switch between pre-configured or custom postures manually or autonomously based 
 
 ### 1. Install
 
-#### Linux (Pop!_OS / Ubuntu / Debian)
+#### Linux (Ubuntu 24.04+ / Debian)
 ```bash
-# Option A: Install via pre-built Debian package (Recommended)
-sudo dpkg -i dist/postureflow_1.0.1_amd64.deb
+# Option A: Install via pre-built Debian package (Recommended — resolves Ubuntu Recommends)
+sudo apt install ./dist/postureflow_1.0.1_amd64.deb
 
 # Option B: Install from source
 git clone https://github.com/mzia/PostureFlow.git && cd PostureFlow
+cargo build --release
 sudo ./install.sh
 ```
 
@@ -92,8 +93,8 @@ postureflow mcp               # Launch zero-trust Model Context Protocol (MCP) s
 
 ## 🖥️ User Interfaces
 
-### 1. Panel Applet & Menu Bar Extra
-Available in the **COSMIC top panel**, **Ubuntu/GNOME tray**, and **macOS Menu Bar**:
+### 1. System Tray Applet & Menu Bar Extra
+Available in the **Ubuntu / GNOME Top Bar** (via Ubuntu AppIndicators / `StatusNotifierItem`) and **macOS Menu Bar**:
 * **Live Dynamic Shield Icon:** On macOS, features a native multi-resolution security shield (`AppIcon.icns`) and posture-aware menu bar shield badges (`checkmark.shield.fill`, `shield.lefthalf.filled`, `shield.checkerboard`, `lock.shield.fill`).
 * **Hover Status:** Instant tooltip showing active posture, security score, active SSID, and trigger state.
 * **1-Click Switching:** Left-click to instantly cycle postures with Polkit/Touch ID cached authentication.
@@ -128,7 +129,7 @@ postureflow-gui
 * **🎮 App-Aware Dynamic Triggers:** Detects when specific applications (IDEs, games, conferencing apps) launch, applies temporary profile overrides, and cleanly reverts on process termination.
 * **🐳 Developer Service Lifecycle:** Pauses Docker containers (`docker pause`) and stops dev background units when leaving Dev mode, automatically resuming them upon return.
 * **⚡ Hardware & Battery Optimization:** Controls CPU Energy Performance Preference (EPP), Framework Laptop battery charge limits (e.g. 80%), Bluetooth radio stealth, and BadUSB protection.
-* **🔑 PulsarKey Hardware Identity Synergy:** Automatically detects and integrates with the [PulsarKey](https://github.com/mzia/PulsarKey) FIDO2 / YubiKey suite on Pop!_OS COSMIC. Seamlessly surfaces PulsarKey's auth rigor profile (Convenience 1FA, Fortress 2FA, Lockdown), hardware Presence Sentinel status, enrolled U2F tokens, and FIDO2 SSH keys directly within the COSMIC Panel Applet, Security Cockpit, and CLI (`postureflow --pulsar`).
+* **🔑 PulsarKey Hardware Identity Synergy:** Automatically detects and integrates with the [PulsarKey](https://github.com/mzia/PulsarKey) FIDO2 / YubiKey suite on Ubuntu / Linux (GDM/PAM) and macOS. Seamlessly surfaces PulsarKey's auth rigor profile (Convenience 1FA, Fortress 2FA, Lockdown), hardware Presence Sentinel status, enrolled U2F tokens, and FIDO2 SSH keys directly within the System Tray Applet, Security Cockpit, and CLI (`postureflow --pulsar`).
 * **🔒 Anti-Lockout Invariants:** Enforces strict kernel-level guarantees so that loopback IPC (`lo`), established SSH connections, and default internet egress can never be severed.
 
 ---
@@ -172,7 +173,7 @@ platform_energy_profile = "performance"
 ```mermaid
 flowchart TD
     subgraph Frontends ["Presentation Layer (User Space)"]
-        APPLET["Top Bar COSMIC / MenuBar Applet"]
+        APPLET["Top Bar Ubuntu / MenuBar Applet"]
         GUI["Floating Settings GUI Cockpit (egui)"]
         CLI["Terminal CLI (postureflow)"]
     end
@@ -226,7 +227,7 @@ flowchart TD
 | `GetActiveProfile` | `() -> (s)` | Returns active profile ID (`home`, `work`, `dev`, `travel`, etc.). |
 | `SetProfile` | `(s) -> ()` | Applies profile rules and broadcasts change signal. |
 | `GetStatus` | `() -> (s)` | Returns live firewall, kernel sysctl, and power report. |
-| `ResetToDefaults` | `() -> ()` | Reverts system settings to factory Pop!_OS defaults. |
+| `ResetToDefaults` | `() -> ()` | Reverts system settings to factory Ubuntu / Linux defaults. |
 | `GetPostureScore` | `() -> (i, s)` | Returns real-time score (0-100) and itemized audit JSON. |
 | `GetListeningPorts` | `() -> (s)` | Returns JSON array of listening sockets, PIDs, and process names. |
 | `BlockPort` | `(q, s) -> ()` | Immediately denies incoming traffic on a port via firewall. |

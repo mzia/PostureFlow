@@ -46,8 +46,6 @@ if [ "$DEV_MODE" -eq 1 ]; then
     if [ -f "$SCRIPT_DIR/target/release/postureflow-applet" ]; then
         ln -sf "$SCRIPT_DIR/target/release/postureflow-applet" /usr/local/bin/postureflow-applet
         ln -sf /usr/local/bin/postureflow-applet /usr/bin/postureflow-applet
-        ln -sf postureflow-applet /usr/bin/cosmic-applet-postureflow
-        ln -sf postureflow-applet /usr/local/bin/cosmic-applet-postureflow
     fi
     if [ -f "$SCRIPT_DIR/target/release/postureflow-gui" ]; then
         ln -sf "$SCRIPT_DIR/target/release/postureflow-gui" /usr/local/bin/postureflow-gui
@@ -64,11 +62,9 @@ else
         ln -sf /usr/local/bin/postureflow-daemon /usr/bin/postureflow-daemon
     fi
     if [ -f "$SCRIPT_DIR/target/release/postureflow-applet" ]; then
-        echo "[*] Installing Status Bar / COSMIC Applet..."
+        echo "[*] Installing Ubuntu / GNOME System Tray Applet..."
         install -m 755 "$SCRIPT_DIR/target/release/postureflow-applet" /usr/local/bin/postureflow-applet
         ln -sf /usr/local/bin/postureflow-applet /usr/bin/postureflow-applet
-        ln -sf postureflow-applet /usr/bin/cosmic-applet-postureflow
-        ln -sf postureflow-applet /usr/local/bin/cosmic-applet-postureflow
     fi
     if [ -f "$SCRIPT_DIR/target/release/postureflow-gui" ]; then
         echo "[*] Installing PostureFlow GUI..."
@@ -218,7 +214,7 @@ if [ "$DEV_MODE" -eq 1 ]; then
     echo "  • Inotify watches maximized (524,288)"
     echo "  • Core dumps enabled for debugging"
     echo "  • Container & dev ports opened"
-    echo "  • Status bar & COSMIC panel applet running"
+    echo "  • Ubuntu / GNOME system tray applet running"
 fi
 echo "Usage:"
 echo "  postureflow --status         # Check active posture"

@@ -281,7 +281,9 @@ pub fn detect_pulsarkey() -> PulsarKeyStatus {
     #[cfg(target_os = "macos")]
     let greeter_pam_enforced = check_pam_file("/etc/pam.d/screensaver");
     #[cfg(not(target_os = "macos"))]
-    let greeter_pam_enforced = check_pam_file("/etc/pam.d/cosmic-greeter") || check_pam_file("/etc/pam.d/gdm-password");
+    let greeter_pam_enforced = check_pam_file("/etc/pam.d/gdm-password")
+        || check_pam_file("/etc/pam.d/lightdm")
+        || check_pam_file("/etc/pam.d/sddm");
 
     #[cfg(target_os = "macos")]
     let polkit_pam_enforced = check_pam_file("/etc/pam.d/authorization");
@@ -295,7 +297,6 @@ pub fn detect_pulsarkey() -> PulsarKeyStatus {
     // Binary / installation check
     let binary_exists = Path::new("/usr/bin/pulsarkey").exists()
         || Path::new("/usr/local/bin/pulsarkey").exists()
-        || Path::new("/usr/bin/cosmic-fido2").exists()
         || Command::new("which")
             .arg("pulsarkey")
             .output()

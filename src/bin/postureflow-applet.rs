@@ -17,7 +17,7 @@ use postureflow::profile::Profile;
 #[command(name = "postureflow-applet")]
 #[command(author = "M. Zia")]
 #[command(version = env!("CARGO_PKG_VERSION"))]
-#[command(about = "COSMIC Panel Applet & System Tray for PostureFlow", long_about = None)]
+#[command(about = "Ubuntu / GNOME System Tray Applet for PostureFlow", long_about = None)]
 struct Cli {
     /// Connect to Session Bus instead of System Bus for daemon communication (test mode)
     #[arg(long)]
@@ -31,7 +31,7 @@ struct Cli {
     #[arg(long, short = 'c')]
     cycle: bool,
 
-    /// Reset all settings to Pop!_OS factory defaults and exit
+    /// Reset all settings to Ubuntu / Linux factory defaults and exit
     #[arg(long, short = 'r')]
     reset: bool,
 }
@@ -44,10 +44,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let daemon = DaemonClient::connect(cli.session_bus).await?;
 
     if cli.reset {
-        println!("[*] Resetting to Pop!_OS factory defaults via D-Bus daemon...");
+        println!("[*] Resetting to Ubuntu / Linux factory defaults via D-Bus daemon...");
         match daemon.reset_to_defaults().await {
             Ok(()) => {
-                println!("[+] Successfully restored Pop!_OS factory defaults.");
+                println!("[+] Successfully restored Ubuntu / Linux factory defaults.");
                 return Ok(());
             }
             Err(e) => {
@@ -111,7 +111,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     // Register with StatusNotifierWatcher
     register_with_watcher(&session_conn).await;
 
-    // Spawn watcher watchdog: re-registers if cosmic-panel or watcher restarts
+    // Spawn watcher watchdog: re-registers if GNOME Shell / AppIndicator watcher restarts
     let session_conn_clone = session_conn.clone();
     tokio::spawn(async move {
         if let Ok(dbus_proxy) = DBusProxy::new(&session_conn_clone).await {
@@ -194,7 +194,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         }
     });
 
-    println!("[+] Applet successfully loaded into COSMIC Panel. Listening for interactions...");
+    println!("[+] Applet successfully loaded into System Tray. Listening for interactions...");
 
     // Main event loop
     loop {
@@ -403,11 +403,12 @@ async fn main() -> Result<(), Box<dyn Error>> {
                     }
 
                     MenuAction::OpenPulsarKey => {
-                        println!("[*] OpenPulsarKey action triggered from COSMIC panel applet...");
+                        println!("[*] OpenPulsarKey action triggered from system tray applet...");
                         let candidates = [
                             ("pulsarkey-settings", vec![]),
                             ("pulsarkey", vec!["applet"]),
-                            ("cosmic-term", vec!["-e", "pulsarkey"]),
+                            ("gnome-terminal", vec!["--", "pulsarkey"]),
+                            ("kgx", vec!["-e", "pulsarkey"]),
                             ("x-terminal-emulator", vec!["-e", "pulsarkey"]),
                         ];
                         let mut launched = false;
@@ -439,7 +440,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                     }
 
                     MenuAction::ResetDefaults => {
-                        println!("[*] Resetting to Pop!_OS factory defaults...");
+                        println!("[*] Resetting to Ubuntu / Linux factory defaults...");
                         match daemon.reset_to_defaults().await {
                             Ok(()) => {
                                 {
@@ -557,7 +558,7 @@ async fn register_with_watcher(conn: &Connection) {
         Ok(proxy) => {
             // According to the SNI specification, RegisterStatusNotifierItem takes the bus name
             // (or "service_name/object_path"). Passing just an object path like "/StatusNotifierItem"
-            // causes StatusNotifierWatcher (e.g. cosmic-applet-status-area) to fail or hang trying to look up
+            // causes StatusNotifierWatcher (e.g. Ubuntu AppIndicator) to fail or hang trying to look up
             // "/StatusNotifierItem" as a service name.
             let bus_name = "io.github.mzia.PostureFlow.Applet";
             let call = async {
@@ -565,7 +566,7 @@ async fn register_with_watcher(conn: &Connection) {
                 r
             };
             match tokio::time::timeout(Duration::from_secs(5), call).await {
-                Ok(Ok(())) => println!("[+] Successfully registered with COSMIC StatusNotifierWatcher!"),
+                Ok(Ok(())) => println!("[+] Successfully registered with StatusNotifierWatcher!"),
                 Ok(Err(e)) => eprintln!("[!] Watcher registration notice: {}", e),
                 Err(_) => eprintln!("[!] Watcher registration call timed out after 5s (StatusNotifierWatcher may be busy)"),
             }

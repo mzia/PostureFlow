@@ -183,7 +183,7 @@ impl PostureFlowService {
             .unwrap_or_else(|_| "Status unavailable".to_string())
     }
 
-    /// Resets firewall and sysctl to factory Pop!_OS defaults
+    /// Resets firewall and sysctl to factory Ubuntu / Linux defaults
     async fn reset_to_defaults(
         &self,
         #[zbus(signal_context)] ctxt: zbus::SignalContext<'_>,

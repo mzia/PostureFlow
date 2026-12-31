@@ -1,6 +1,6 @@
 .TH POSTUREFLOW 1 "September 2026" "postureflow 1.0.1" "User Commands"
 .SH NAME
-postureflow \- Context-aware security, developer, and lifestyle profile manager for Pop!_OS
+postureflow \- Context-aware security, developer, and lifestyle profile manager for Ubuntu Linux
 .SH SYNOPSIS
 .B postureflow
 [\fB\-\-home\fR | \fB\-\-work\fR | \fB\-\-dev\fR | \fB\-\-travel\fR | \fB\-\-secure\fR]
@@ -22,7 +22,7 @@ postureflow \- Context-aware security, developer, and lifestyle profile manager 
 
 .SH DESCRIPTION
 .B postureflow
-is a lifestyle- and security-aware system profile manager tailored for Pop!_OS. It dynamically reconfigures the Netfilter firewall (\fBufw\fR), Linux kernel parameters (\fBsysctl\fR), PAM resource limits, and desktop session idle-locks according to four distinct operational contexts:
+is a lifestyle- and security-aware system profile manager tailored for Ubuntu and Linux laptops. It dynamically reconfigures the Netfilter firewall (\fBufw\fR), Linux kernel parameters (\fBsysctl\fR), PAM resource limits, and desktop session idle-locks according to four distinct operational contexts:
 .IP \(bu 2
 \fBHOME\fR: Casual browsing, video streaming, Steam/Proton gaming, and local device synchronization.
 .IP \(bu 2
@@ -83,9 +83,9 @@ Displays active DNS-over-TLS (DoT) encryption status, DNSSEC validation, and UFW
 
 .TP
 .B \-\-reset\fR, \fB\-\-default
-.B Pop!_OS Factory Default Mode
+.B Ubuntu / Linux Factory Default Mode
 .br
-Restores the system to official Pop!_OS out-of-the-box defaults: disables and resets UFW firewall, removes custom sysctl and limits configurations, restores standard kernel parameters, sets desktop idle screen lock to 15 minutes, restores platform power profile to 'balanced', and resets battery charge thresholds to 100%.
+Restores the system to official Ubuntu / Linux out-of-the-box defaults: disables and resets UFW firewall, removes custom sysctl and limits configurations, restores standard kernel parameters, sets desktop idle screen lock to 15 minutes, restores platform power profile to 'balanced', and resets battery charge thresholds to 100%.
 
 .SH ANTI-LOCKOUT GUARANTEES
 .B postureflow

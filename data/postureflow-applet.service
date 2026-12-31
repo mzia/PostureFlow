@@ -1,5 +1,5 @@
 [Unit]
-Description=PostureFlow COSMIC Panel Applet
+Description=PostureFlow Ubuntu / GNOME System Tray Applet
 PartOf=graphical-session.target
 After=graphical-session.target
 

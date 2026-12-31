@@ -1,7 +1,7 @@
 [Desktop Entry]
 Name=PostureFlow
 GenericName=Security & Power Posture Manager
-Comment=Configure, test, and switch security, developer, and power profiles for Linux & COSMIC desktops
+Comment=Configure, test, and switch security, developer, and power profiles for Ubuntu & Linux desktops
 Exec=postureflow-gui
 Icon=io.github.mzia.PostureFlow
 Terminal=false
@@ -9,4 +9,4 @@ Type=Application
 Categories=Settings;HardwareSettings;Security;
 StartupNotify=true
 StartupWMClass=io.github.mzia.PostureFlow
-Keywords=profile;security;ufw;firewall;power;framework;battery;sysctl;cosmic;travel;posture;flow;
+Keywords=profile;security;ufw;firewall;power;framework;battery;sysctl;ubuntu;gnome;travel;posture;flow;

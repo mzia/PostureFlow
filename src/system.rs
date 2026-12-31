@@ -261,6 +261,67 @@ pub fn set_desktop_idle_delay(seconds: u32) {
     let _ = execute("gsettings", &["set", "org.gnome.desktop.session", "idle-delay", &seconds.to_string()]);
 }
 
+/// Normalizes a PostureFlow power profile string for Ubuntu's `power-profiles-daemon` (`powerprofilesctl`).
+/// Accepts `"power-saver"` as well as legacy `"battery"` alias.
+pub fn normalize_power_profile_for_ppd(prof: &str) -> &'static str {
+    match prof.trim().to_lowercase().as_str() {
+        "battery" | "power-saver" | "power_saver" => "power-saver",
+        "performance" => "performance",
+        _ => "balanced",
+    }
+}
+
+/// Normalizes a PostureFlow power profile string for legacy `system76-power` fallback.
+pub fn normalize_power_profile_for_system76(prof: &str) -> &'static str {
+    match prof.trim().to_lowercase().as_str() {
+        "battery" | "power-saver" | "power_saver" => "battery",
+        "performance" => "performance",
+        _ => "balanced",
+    }
+}
+
+/// Applies the requested power profile, preferring Ubuntu's standard `powerprofilesctl`
+/// (`power-profiles-daemon`) and falling back to `system76-power` only if unavailable.
+pub fn apply_power_profile(prof: &str) -> Result<String, String> {
+    let ppd_prof = normalize_power_profile_for_ppd(prof);
+    let s76_prof = normalize_power_profile_for_system76(prof);
+    execute("powerprofilesctl", &["set", ppd_prof])
+        .or_else(|_| execute("system76-power", &["profile", s76_prof]))
+}
+
+/// Applies a battery charge stop threshold via the standard Linux kernel power_supply sysfs ABI
+/// (`charge_control_end_threshold` / `charge_control_limit_max` across `BAT*` devices, supporting
+/// Framework `cros_charge-control`, ThinkPad, ASUS, and Dell laptops on Ubuntu), with
+/// `system76-power` only as a last-resort fallback.
+pub fn apply_battery_charge_limit(limit: u32) -> Result<(), String> {
+    let clamped = limit.clamp(20, 100);
+    let limit_str = clamped.to_string();
+    let mut updated = false;
+
+    if let Ok(entries) = fs::read_dir("/sys/class/power_supply") {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if !name.starts_with("BAT") {
+                continue;
+            }
+            let base = entry.path();
+            for node in ["charge_control_end_threshold", "charge_control_limit_max"] {
+                let target = base.join(node);
+                if target.exists() && fs::write(&target, &limit_str).is_ok() {
+                    updated = true;
+                    break;
+                }
+            }
+        }
+    }
+
+    if updated {
+        return Ok(());
+    }
+
+    execute("system76-power", &["charge-thresholds", "--max", &limit_str]).map(|_| ())
+}
+
 pub fn apply_profile(profile: Profile) -> Result<(), String> {
     apply_profile_by_id(profile.as_str())
 }
@@ -378,18 +439,12 @@ pub fn apply_profile_config(config: &crate::config::ProfileConfig) -> Result<(),
         set_desktop_idle_delay(idle);
     }
 
-    // 5. Framework Power
+    // 5. Platform Power & Battery Charge Thresholds (Ubuntu power-profiles-daemon + Linux sysfs)
     if let Some(prof) = config.power.power_profile.as_deref() {
-        let _ = execute("system76-power", &["profile", prof])
-            .or_else(|_| execute("powerprofilesctl", &["set", prof]));
+        let _ = apply_power_profile(prof);
     }
     if let Some(charge_limit) = config.power.battery_charge_limit {
-        let _ = execute("system76-power", &["charge-thresholds", "--max", &charge_limit.to_string()])
-            .or_else(|_| {
-                fs::write("/sys/class/power_supply/BAT0/charge_control_limit_max", charge_limit.to_string())
-                    .map(|_| String::new())
-                    .map_err(|e| e.to_string())
-            });
+        let _ = apply_battery_charge_limit(charge_limit);
     }
 
     // 6. Deep Hardware & Display Power Orchestration
@@ -1055,7 +1110,7 @@ pub fn reset_to_defaults() -> Result<(), String> {
 
     #[cfg(unix)]
     {
-        // Restore desktop idle lock timeout to Pop!_OS default (15 minutes = 900 seconds)
+        // Restore desktop idle lock timeout to Ubuntu/GNOME default (15 minutes = 900 seconds)
         set_desktop_idle_delay(900);
 
         if !is_privileged() {
@@ -1068,23 +1123,18 @@ pub fn reset_to_defaults() -> Result<(), String> {
         let _ = fs::remove_file(STATE_FILE);
         let _ = fs::remove_file(SYSCTL_CONF);
         let _ = fs::remove_file(LIMITS_CONF);
+        // Clean up any legacy pre-Ubuntu config files if present from earlier installations
         let _ = fs::remove_file("/etc/popos-security-profile");
         let _ = fs::remove_file("/etc/sysctl.d/99-popos-security.conf");
         let _ = fs::remove_file("/etc/security/limits.d/99-popos-security.conf");
 
         let _ = execute("sysctl", &["--system"]);
 
-        // Restore platform power profile to Pop!_OS factory default ('balanced')
-        let _ = execute("system76-power", &["profile", "balanced"])
-            .or_else(|_| execute("powerprofilesctl", &["set", "balanced"]));
+        // Restore platform power profile to Ubuntu factory default ('balanced')
+        let _ = apply_power_profile("balanced");
 
         // Restore battery charge threshold to 100% (unrestricted charging)
-        let _ = execute("system76-power", &["charge-thresholds", "--max", "100"])
-            .or_else(|_| {
-                fs::write("/sys/class/power_supply/BAT0/charge_control_limit_max", "100")
-                    .map(|_| String::new())
-                    .map_err(|e| e.to_string())
-            });
+        let _ = apply_battery_charge_limit(100);
 
         // Restore CPU EPP to factory balanced performance
         let _ = apply_cpu_epp("balance_performance");
@@ -1283,6 +1333,20 @@ Status: active
         let nums = parse_managed_ufw_rule_numbers(sample);
         // Must delete in descending order and preserve lo (1), SSH (2), and user rule (6)
         assert_eq!(nums, vec![5, 4, 3]);
+    }
+
+    #[test]
+    fn test_power_profile_normalization_for_ubuntu_ppd() {
+        assert_eq!(normalize_power_profile_for_ppd("battery"), "power-saver");
+        assert_eq!(normalize_power_profile_for_ppd("power-saver"), "power-saver");
+        assert_eq!(normalize_power_profile_for_ppd("POWER_SAVER"), "power-saver");
+        assert_eq!(normalize_power_profile_for_ppd("balanced"), "balanced");
+        assert_eq!(normalize_power_profile_for_ppd("performance"), "performance");
+
+        assert_eq!(normalize_power_profile_for_system76("power-saver"), "battery");
+        assert_eq!(normalize_power_profile_for_system76("battery"), "battery");
+        assert_eq!(normalize_power_profile_for_system76("balanced"), "balanced");
+        assert_eq!(normalize_power_profile_for_system76("performance"), "performance");
     }
 }
 
