@@ -96,21 +96,42 @@ final class SecuritySuiteTests: XCTestCase {
 
     // MARK: - 2. Credential Cloaking Engine Tests
 
-    func testLeavingDevPostureTriggersCloaking() {
+    func testLeavingDevPostureTriggersCloaking() throws {
+        let tmpHome = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let awsDir = tmpHome.appendingPathComponent(".aws", isDirectory: true)
+        let ghDir = tmpHome.appendingPathComponent(".config/gh", isDirectory: true)
+        try FileManager.default.createDirectory(at: awsDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: ghDir, withIntermediateDirectories: true)
+        let awsFile = awsDir.appendingPathComponent("credentials")
+        let ghFile = ghDir.appendingPathComponent("hosts.yml")
+        try "[default]\naws_access_key_id=TEST\n".write(to: awsFile, atomically: true, encoding: .utf8)
+        try "github.com:\n  oauth_token: test\n".write(to: ghFile, atomically: true, encoding: .utf8)
+        defer {
+            _ = CredentialCloakEngine.setAWSCredentialsCloaked(false, homeDirectory: tmpHome, useImmutableFlag: true)
+            _ = CredentialCloakEngine.setExtendedSecretsCloaked(false, homeDirectory: tmpHome, useImmutableFlag: true)
+            try? FileManager.default.removeItem(at: tmpHome)
+        }
+
         let config = CredentialCloakConfig(
             enabled: true,
-            purgeSSHAgentOnLeaveDev: true,
+            purgeSSHAgentOnLeaveDev: false,
             cloakAWSCredentials: true,
-            lockPasswordManagers: true
+            cloakExtendedDevSecrets: true,
+            applyImmutableFlag: true,
+            lockKeychainOnTravel: false,
+            lockPasswordManagers: false
         )
 
         let status = CredentialCloakEngine.handlePostureChange(
             from: .dev,
             to: .travel,
-            config: config
+            config: config,
+            homeDirectory: tmpHome
         )
 
         XCTAssertNotNil(status.lastActionTimestamp)
+        XCTAssertTrue(status.isAWSCredentialsCloaked)
+        XCTAssertEqual(status.cloakedFilesCount, 2)
     }
 
     func testDisabledCloakingConfigProducesNoAction() {

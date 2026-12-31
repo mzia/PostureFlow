@@ -118,9 +118,17 @@ public struct CredentialCloakEngine: Sendable {
 
     /// Cloaks or restores filesystem permissions on ~/.aws/credentials
     @discardableResult
-    public static func setAWSCredentialsCloaked(_ cloak: Bool, useImmutableFlag: Bool = true) -> Bool {
-        setFileCloaked(
-            at: awsCredentialsURL.path,
+    public static func setAWSCredentialsCloaked(
+        _ cloak: Bool,
+        homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
+        useImmutableFlag: Bool = true
+    ) -> Bool {
+        let path = homeDirectory
+            .appendingPathComponent(".aws", isDirectory: true)
+            .appendingPathComponent("credentials")
+            .path
+        return setFileCloaked(
+            at: path,
             cloak: cloak,
             restorePermissions: 0o600,
             useImmutableFlag: useImmutableFlag
@@ -200,13 +208,18 @@ public struct CredentialCloakEngine: Sendable {
     public static func handlePostureChange(
         from previousMode: PostureMode,
         to newMode: PostureMode,
-        config: CredentialCloakConfig
+        config: CredentialCloakConfig,
+        homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
     ) -> CredentialCloakStatus {
         guard config.enabled else {
             return CredentialCloakStatus()
         }
 
         var status = CredentialCloakStatus()
+        let awsPath = homeDirectory
+            .appendingPathComponent(".aws", isDirectory: true)
+            .appendingPathComponent("credentials")
+            .path
 
         // Transitioning away from Dev to Work, Home, or Travel: Cloak!
         if previousMode == .dev && newMode != .dev {
@@ -214,13 +227,21 @@ public struct CredentialCloakEngine: Sendable {
                 status.isSSHAgentPurged = purgeSSHAgent()
             }
             if config.cloakAWSCredentials {
-                status.isAWSCredentialsCloaked = setAWSCredentialsCloaked(true, useImmutableFlag: config.applyImmutableFlag)
-                if status.isAWSCredentialsCloaked && FileManager.default.fileExists(atPath: awsCredentialsURL.path) {
+                status.isAWSCredentialsCloaked = setAWSCredentialsCloaked(
+                    true,
+                    homeDirectory: homeDirectory,
+                    useImmutableFlag: config.applyImmutableFlag
+                )
+                if status.isAWSCredentialsCloaked && FileManager.default.fileExists(atPath: awsPath) {
                     status.cloakedFilesCount += 1
                 }
             }
             if config.cloakExtendedDevSecrets {
-                status.cloakedFilesCount += setExtendedSecretsCloaked(true, useImmutableFlag: config.applyImmutableFlag)
+                status.cloakedFilesCount += setExtendedSecretsCloaked(
+                    true,
+                    homeDirectory: homeDirectory,
+                    useImmutableFlag: config.applyImmutableFlag
+                )
             }
             if config.lockPasswordManagers {
                 status.isPasswordManagerLocked = lockPasswordManagers()
@@ -234,11 +255,19 @@ public struct CredentialCloakEngine: Sendable {
         // Transitioning into Dev mode: Uncloak developer credentials!
         if newMode == .dev {
             if config.cloakAWSCredentials {
-                _ = setAWSCredentialsCloaked(false, useImmutableFlag: config.applyImmutableFlag)
+                _ = setAWSCredentialsCloaked(
+                    false,
+                    homeDirectory: homeDirectory,
+                    useImmutableFlag: config.applyImmutableFlag
+                )
                 status.isAWSCredentialsCloaked = false
             }
             if config.cloakExtendedDevSecrets {
-                _ = setExtendedSecretsCloaked(false, useImmutableFlag: config.applyImmutableFlag)
+                _ = setExtendedSecretsCloaked(
+                    false,
+                    homeDirectory: homeDirectory,
+                    useImmutableFlag: config.applyImmutableFlag
+                )
             }
             status.lastActionTimestamp = Date()
         }
