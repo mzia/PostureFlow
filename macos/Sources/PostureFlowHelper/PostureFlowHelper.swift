@@ -10,6 +10,9 @@ struct PostureFlowHelperDaemon {
         let service = HelperService.shared
         listener.delegate = service
 
+        // Re-apply last persisted posture anchor so firewall state survives reboots
+        service.restorePersistedPostureOnBoot()
+
         listener.resume()
         NSLog("[PostureFlowHelper] Mach service listener running on '%@'", PostureFlowIPCConstants.machServiceName)
 

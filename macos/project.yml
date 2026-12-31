@@ -1,0 +1,94 @@
+name: PostureFlow
+options:
+  bundleIdPrefix: io.github.mzia
+  deploymentTarget:
+    macOS: "13.0"
+  createIntermediateGroups: true
+
+settings:
+  base:
+    SWIFT_VERSION: "5.9"
+    MACOSX_DEPLOYMENT_TARGET: "13.0"
+    ENABLE_HARDENED_RUNTIME: YES
+    CODE_SIGN_STYLE: Automatic
+    # Pass APPLE_TEAM_ID via xcodebuild or macos/scripts/build_signed_app.sh
+    DEVELOPMENT_TEAM: "$(APPLE_TEAM_ID)"
+
+packages:
+  PostureFlowLocal:
+    path: .
+
+targets:
+  PostureFlowApp:
+    type: application
+    platform: macOS
+    sources:
+      - path: Sources/PostureFlowApp
+      - path: Resources/AppIcon.icns
+        buildPhase: resources
+      - path: Resources/AppIcon.png
+        buildPhase: resources
+    info:
+      path: Resources/Info.plist
+    entitlements:
+      path: Resources/PostureFlowApp.entitlements
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.mzia.postureflow
+        PRODUCT_NAME: PostureFlow
+        EXECUTABLE_NAME: PostureFlowApp
+        CODE_SIGN_ENTITLEMENTS: Resources/PostureFlowApp.entitlements
+    dependencies:
+      - package: PostureFlowLocal
+        product: PostureFlowShared
+      - target: PostureFlowNetExtension
+        embed: true
+        copy:
+          destination: productsDirectory
+          subpath: "$(CONTENTS_FOLDER_PATH)/Library/SystemExtensions"
+          codeSign: true
+
+  PostureFlowNetExtension:
+    type: system-extension
+    platform: macOS
+    sources:
+      - path: SystemExtensions/PostureFlowNetExtension
+    info:
+      path: SystemExtensions/PostureFlowNetExtension/Info.plist
+    entitlements:
+      path: SystemExtensions/PostureFlowNetExtension/PostureFlowNetExtension.entitlements
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.mzia.postureflow.net-extension
+        PRODUCT_NAME: io.github.mzia.postureflow.net-extension
+        CODE_SIGN_ENTITLEMENTS: SystemExtensions/PostureFlowNetExtension/PostureFlowNetExtension.entitlements
+        SKIP_INSTALL: YES
+    dependencies:
+      - package: PostureFlowLocal
+        product: PostureFlowShared
+
+  PostureFlowHelper:
+    type: tool
+    platform: macOS
+    sources:
+      - path: Sources/PostureFlowHelper
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.postureflow.helper
+        PRODUCT_NAME: PostureFlowHelper
+    dependencies:
+      - package: PostureFlowLocal
+        product: PostureFlowShared
+
+  postureflow:
+    type: tool
+    platform: macOS
+    sources:
+      - path: Sources/postureflow-cli
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.mzia.postureflow.cli
+        PRODUCT_NAME: postureflow
+    dependencies:
+      - package: PostureFlowLocal
+        product: PostureFlowShared

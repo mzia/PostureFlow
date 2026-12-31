@@ -59,6 +59,8 @@ public final class PostureStateStore: ObservableObject {
     private let yubiKeyMonitor = YubiKeyTetherMonitor()
     private let honeypotEngine = HoneypotEngine()
     private let proximityEngine = ProximityEngine()
+    private let clipboardHygiene = ClipboardHygieneMonitor()
+    private let sensorActivityMonitor = SensorActivityMonitor()
     private var profileBeforeTetherDemote: PostureMode?
 
     public init() {
@@ -218,6 +220,20 @@ public final class PostureStateStore: ObservableObject {
 
         // 6. Bluetooth Walk-Away Proximity Engine
         updateProximityEngine()
+
+        // 7. Clipboard Secret Auto-Clear Hygiene (Work / Travel)
+        clipboardHygiene.configure(for: currentMode)
+
+        // 8. Native CoreMediaIO / CoreAudio Live Camera & Microphone Activation Monitor
+        sensorActivityMonitor.startObserving { [weak self] camActive, micActive in
+            Task { @MainActor [weak self] in
+                guard let self = self else { return }
+                if self.currentMode == .travel && (camActive || micActive) {
+                    let which = camActive && micActive ? "Camera & Microphone" : (camActive ? "Camera" : "Microphone")
+                    self.statusMessage = "⚠️ Travel Privacy Alert: \(which) activated while in Travel lockdown!"
+                }
+            }
+        }
     }
 
     private func updateHardwareEngines() {
@@ -239,6 +255,11 @@ public final class PostureStateStore: ObservableObject {
 
                 if self.hardwareDefense.honeypot.autoBlockOffenders {
                     _ = try? await self.xpcClient.blockOffenderIP(ip: incident.peerIP)
+                    // Also mirror offender IP into Network Extension shared state
+                    var netState = SharedNetworkFilterState.load()
+                    netState.blockedThreatIPs.insert(incident.peerIP)
+                    netState.updatedAt = Date()
+                    try? netState.save()
                 }
             }
         }
@@ -338,6 +359,13 @@ public final class PostureStateStore: ObservableObject {
         self.config.activeProfile = mode
         saveConfig()
         updateHoneypotEngine()
+        clipboardHygiene.configure(for: mode)
+
+        // Sync active mode to Network Extension App Group state
+        var netState = SharedNetworkFilterState.load()
+        netState.activeMode = mode
+        netState.updatedAt = Date()
+        try? netState.save()
 
         // Handle Posture-Aware Credential Cloaking & Encrypted DNS evaluation off @MainActor
         let cloakCfg = config.credentialCloaking
@@ -371,9 +399,10 @@ public final class PostureStateStore: ObservableObject {
         }
     }
 
-    /// Manually uncloaks developer credentials (e.g. ~/.aws/credentials permissions)
+    /// Manually uncloaks developer credentials (e.g. ~/.aws/credentials and extended secrets)
     public func uncloakCredentials() {
-        _ = CredentialCloakEngine.setAWSCredentialsCloaked(false)
+        _ = CredentialCloakEngine.setAWSCredentialsCloaked(false, useImmutableFlag: true)
+        _ = CredentialCloakEngine.setExtendedSecretsCloaked(false, useImmutableFlag: true)
         self.credentialCloakStatus.isAWSCredentialsCloaked = false
         self.statusMessage = "Developer credentials uncloaked"
         recalculateScore()
