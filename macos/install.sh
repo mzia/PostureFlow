@@ -18,6 +18,13 @@ if [ "$EUID" -eq 0 ]; then
     IS_ROOT=1
 fi
 
+INSTALL_LOGIN_ITEM=0
+for arg in "$@"; do
+    if [ "$arg" = "--login-item" ]; then
+        INSTALL_LOGIN_ITEM=1
+    fi
+done
+
 REAL_USER="${SUDO_USER:-$USER}"
 if [ -n "$REAL_USER" ] && [[ "$REAL_USER" =~ ^[a-zA-Z0-9._-]+$ ]]; then
     USER_HOME=$(dscl . -read "/Users/$REAL_USER" NFSHomeDirectory 2>/dev/null | awk '{print $2}')
@@ -94,6 +101,9 @@ fi
 
 # 3. Deploy PostureFlow.app
 echo -e "${YELLOW}[3/4] Installing PostureFlow.app...${NC}"
+# Gracefully stop running PostureFlowApp before replacing the binary
+pkill -x PostureFlowApp 2>/dev/null || true
+
 TARGET_APP_DIR="$USER_HOME/Applications"
 if [ "$IS_ROOT" -eq 1 ]; then
     TARGET_APP_DIR="/Applications"
@@ -113,7 +123,46 @@ if [ -f "$BIN_DIR/PostureFlowApp" ]; then
             cp -f "$SCRIPT_DIR/Resources/$icon" "$TARGET_APP_DIR/PostureFlow.app/Contents/Resources/$icon"
         fi
     done
+    # Ad-hoc codesign bundle so macOS TCC permissions remain consistent across rebuilds
+    if command -v codesign >/dev/null 2>&1; then
+        codesign --force --deep --sign - "$TARGET_APP_DIR/PostureFlow.app" >/dev/null 2>&1 || true
+    fi
     echo -e "${GREEN}  -> Installed $TARGET_APP_DIR/PostureFlow.app (with Security Shield Icon)${NC}"
+fi
+
+if [ "$IS_ROOT" -eq 0 ] && [ -d "/Applications/PostureFlow.app" ]; then
+    echo -e "${YELLOW}  -> Notice: An older system-wide /Applications/PostureFlow.app also exists.${NC}"
+    echo -e "${YELLOW}     Run 'sudo ./install.sh' to upgrade /Applications/PostureFlow.app and com.postureflow.helper.${NC}"
+fi
+
+# Optional Login Item LaunchAgent (--login-item)
+if [ "$INSTALL_LOGIN_ITEM" -eq 1 ]; then
+    LAUNCH_AGENTS_DIR="$USER_HOME/Library/LaunchAgents"
+    mkdir -p "$LAUNCH_AGENTS_DIR"
+    AGENT_PLIST="$LAUNCH_AGENTS_DIR/io.github.mzia.postureflow.app.plist"
+    cat << EOF > "$AGENT_PLIST"
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>io.github.mzia.postureflow.app</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>$TARGET_APP_DIR/PostureFlow.app/Contents/MacOS/PostureFlowApp</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <false/>
+</dict>
+</plist>
+EOF
+    chmod 644 "$AGENT_PLIST"
+    if [ "$IS_ROOT" -eq 1 ] && [ "$REAL_USER" != "root" ]; then
+        chown "$REAL_USER:staff" "$AGENT_PLIST" 2>/dev/null || chown "$REAL_USER" "$AGENT_PLIST" 2>/dev/null || true
+    fi
+    echo -e "${GREEN}  -> Installed LaunchAgent login item: $AGENT_PLIST${NC}"
 fi
 
 # Also keep user app folder updated if installing as root

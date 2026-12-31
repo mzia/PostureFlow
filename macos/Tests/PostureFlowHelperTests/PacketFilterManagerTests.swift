@@ -13,8 +13,12 @@ final class PacketFilterManagerTests: XCTestCase {
         XCTAssertFalse(joined.contains("set skip on lo0"))
         XCTAssertTrue(joined.contains("pass quick on lo0 all"))
         XCTAssertTrue(joined.contains("pass in quick on utun all"))
-        // Must declare persistent offenders table
+        // Must declare persistent offenders & threat tables
         XCTAssertTrue(joined.contains("table <blocked_offenders> persist"))
+        XCTAssertTrue(joined.contains("table <threat_ips> persist"))
+        XCTAssertTrue(joined.contains("block drop out quick to <threat_ips>"))
+        // Must guard local AI ports from non-loopback traffic
+        XCTAssertTrue(joined.contains("block drop in quick on ! lo0 proto tcp to any port { 11434 1234 7860 8888 }"))
         // Must drop ICMP
         XCTAssertTrue(joined.contains("block in quick proto icmp all"))
         XCTAssertTrue(joined.contains("block in quick proto ipv6-icmp all"))

@@ -20,18 +20,38 @@ public struct CredentialCloakConfig: Codable, Sendable, Equatable {
     public var enabled: Bool
     public var purgeSSHAgentOnLeaveDev: Bool
     public var cloakAWSCredentials: Bool
+    public var cloakExtendedDevSecrets: Bool
+    public var applyImmutableFlag: Bool
+    public var lockKeychainOnTravel: Bool
     public var lockPasswordManagers: Bool
 
     public init(
         enabled: Bool = true,
         purgeSSHAgentOnLeaveDev: Bool = true,
         cloakAWSCredentials: Bool = true,
+        cloakExtendedDevSecrets: Bool = true,
+        applyImmutableFlag: Bool = true,
+        lockKeychainOnTravel: Bool = false,
         lockPasswordManagers: Bool = true
     ) {
         self.enabled = enabled
         self.purgeSSHAgentOnLeaveDev = purgeSSHAgentOnLeaveDev
         self.cloakAWSCredentials = cloakAWSCredentials
+        self.cloakExtendedDevSecrets = cloakExtendedDevSecrets
+        self.applyImmutableFlag = applyImmutableFlag
+        self.lockKeychainOnTravel = lockKeychainOnTravel
         self.lockPasswordManagers = lockPasswordManagers
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.enabled = try container.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+        self.purgeSSHAgentOnLeaveDev = try container.decodeIfPresent(Bool.self, forKey: .purgeSSHAgentOnLeaveDev) ?? true
+        self.cloakAWSCredentials = try container.decodeIfPresent(Bool.self, forKey: .cloakAWSCredentials) ?? true
+        self.cloakExtendedDevSecrets = try container.decodeIfPresent(Bool.self, forKey: .cloakExtendedDevSecrets) ?? true
+        self.applyImmutableFlag = try container.decodeIfPresent(Bool.self, forKey: .applyImmutableFlag) ?? true
+        self.lockKeychainOnTravel = try container.decodeIfPresent(Bool.self, forKey: .lockKeychainOnTravel) ?? false
+        self.lockPasswordManagers = try container.decodeIfPresent(Bool.self, forKey: .lockPasswordManagers) ?? true
     }
 }
 

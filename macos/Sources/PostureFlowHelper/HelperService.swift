@@ -13,7 +13,13 @@ public final class HelperService: NSObject, PostureFlowHelperProtocol, NSXPCList
     private let stateQueue = DispatchQueue(label: "com.postureflow.helper.state")
     private var currentMode: PostureMode = .work
 
+    private static let persistedStatePath = "/Library/Application Support/PostureFlow/state"
+
     private static let allowedSigningIdentifiers: Set<String> = [
+        "io.github.mzia.postureflow",
+        "io.github.mzia.postureflow.cli",
+        "io.github.mzia.postureflow.net-extension",
+        "io.github.mzia.postureflow.es-extension",
         "io.github.mzia.PostureFlow",
         "com.postureflow.app",
         "com.postureflow.cli",
@@ -23,6 +29,32 @@ public final class HelperService: NSObject, PostureFlowHelperProtocol, NSXPCList
 
     public override init() {
         super.init()
+    }
+
+    /// Re-applies the last persisted posture anchor automatically on launchd startup so
+    /// pfctl protections survive macOS reboots and OS updates without a security gap.
+    public func restorePersistedPostureOnBoot() {
+        stateQueue.async { [weak self] in
+            guard let self = self else { return }
+            guard let raw = try? String(contentsOfFile: Self.persistedStatePath, encoding: .utf8) else {
+                return
+            }
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard let savedMode = PostureMode(rawValue: trimmed) else { return }
+            let pfResult = self.packetFilter.applyRules(for: savedMode)
+            if pfResult.success {
+                self.currentMode = savedMode
+                NSLog("[PostureFlowHelper] Restored persisted posture '%@' on daemon boot", savedMode.rawValue)
+            } else {
+                NSLog("[PostureFlowHelper] Warning: failed to restore posture '%@' on boot: %@", savedMode.rawValue, pfResult.error ?? "unknown")
+            }
+        }
+    }
+
+    private func persistActiveMode(_ mode: PostureMode) {
+        let url = URL(fileURLWithPath: Self.persistedStatePath)
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? mode.rawValue.write(to: url, atomically: true, encoding: .utf8)
     }
 
     // MARK: - XPC Client Authorization
@@ -161,6 +193,7 @@ public final class HelperService: NSObject, PostureFlowHelperProtocol, NSXPCList
                 return
             }
             self.currentMode = mode
+            self.persistActiveMode(mode)
 
             // 2. Apply Low Power Mode
             let lowPowerResult = self.powerManager.setLowPowerMode(enabled: mode.enablesLowPowerMode)

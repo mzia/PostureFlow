@@ -9,6 +9,8 @@ public final class PacketFilterManager {
     public static let anchorName = "com.postureflow"
     public static let anchorPath = "/etc/pf.anchors/com.postureflow"
     public static let offendersTableName = "blocked_offenders"
+    public static let threatTableName = "threat_ips"
+    public static let guardedLocalAIPorts: [Int] = [11434, 1234, 7860, 8888]
 
     private let fileManager = FileManager.default
     private let queue = DispatchQueue(label: "com.postureflow.pfmanager")
@@ -79,13 +81,23 @@ public final class PacketFilterManager {
             ""
         ]
 
-        // 0. Persistent honeypot offender table (updated atomically via pfctl -T add)
+        // 0. Persistent honeypot offender & threat-intelligence tables (updated atomically via pfctl -T)
         rules.append("table <\(Self.offendersTableName)> persist")
+        rules.append("table <\(Self.threatTableName)> persist")
         rules.append("block drop in quick from <\(Self.offendersTableName)> to any")
+        rules.append("block drop in quick from <\(Self.threatTableName)> to any")
+        rules.append("block drop out quick to <\(Self.threatTableName)>")
         rules.append("")
 
         // 1. Loopback traffic is always permitted (note: 'set skip' is global-only and invalid in anchors)
         rules.append("pass quick on lo0 all")
+
+        // 1b. Local AI & MCP Exposure Guard: drop non-loopback inbound access to local LLM/notebook ports outside Dev mode
+        if mode != .dev {
+            let aiPortsList = Self.guardedLocalAIPorts.map(String.init).joined(separator: " ")
+            rules.append("# Local AI / MCP Guard: block non-loopback inbound traffic to Ollama, LM Studio, Gradio, Jupyter")
+            rules.append("block drop in quick on ! lo0 proto tcp to any port { \(aiPortsList) }")
+        }
 
         // 2. Always pass VPN virtual interface group (BSD pf syntax: 'utun' matches utun0, utun1, ...)
         rules.append("# Trust corporate & private VPN tunnels")
@@ -224,6 +236,24 @@ public final class PacketFilterManager {
             } else {
                 return (false, "Failed to add offender IP to pf table: \(addResult.output)")
             }
+        }
+    }
+
+    /// Atomically replaces the `<threat_ips>` pf radix table with validated threat-intelligence IPs.
+    public func loadThreatIPs(_ rawIPs: [String]) -> (success: Bool, loadedCount: Int, error: String?) {
+        let validIPs = Array(Set(rawIPs.compactMap { validateOffenderIP($0) })).sorted()
+        return queue.sync {
+            guard !validIPs.isEmpty else {
+                _ = executeCommand("/sbin/pfctl", arguments: ["-a", Self.anchorName, "-t", Self.threatTableName, "-T", "flush"])
+                return (true, 0, nil)
+            }
+            var args = ["-a", Self.anchorName, "-t", Self.threatTableName, "-T", "replace"]
+            args.append(contentsOf: validIPs)
+            let result = executeCommand("/sbin/pfctl", arguments: args)
+            if result.exitCode == 0 {
+                return (true, validIPs.count, nil)
+            }
+            return (false, 0, "Failed to update threat_ips table: \(result.output)")
         }
     }
 

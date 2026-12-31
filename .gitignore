@@ -11,6 +11,9 @@
 # Build artifacts
 target/
 .build/
+macos/.build-xcode/
+macos/dist-signed/
+macos/PostureFlow.xcodeproj/
 dist/windows-x64/
 dist/macos/
 !dist/*.deb
