@@ -471,7 +471,7 @@ impl McpServer {
                 • Current Posture: {} (Security Rank: {})\n\
                 • Requested Posture: {} (Security Rank: {})\n\
                 • Violation: Switching from '{}' to '{}' reduces firewall and system perimeter restrictions.\n\
-                • Protection: To defend against indirect prompt injection attacks, downgrading defenses requires physical user confirmation on the host OS via 'postureflow {}' or the COSMIC applet.",
+                • Protection: To defend against indirect prompt injection attacks, downgrading defenses requires physical user confirmation on the host OS via 'postureflow {}' or the system tray applet.",
                 current, current_rank, target, target_rank, current, target, target
             );
 

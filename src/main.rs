@@ -73,7 +73,7 @@ struct Cli {
     #[arg(long, short = 'c')]
     schedule: bool,
 
-    /// Reset all settings to Pop!_OS factory defaults
+    /// Reset all settings to Ubuntu / Linux factory defaults
     #[arg(long)]
     reset: bool,
 
@@ -267,7 +267,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         println!("Sentinel Daemon:      {}", if p.sentinel_running { "ACTIVE (Hardware presence enforced)" } else { "Inactive" });
         println!("Applet Process:       {}", if p.applet_running { "Running" } else { "Not Running" });
         println!("Sudo PAM (pam_u2f):   {}", if p.sudo_pam_enforced { "Enforced" } else { "Standard" });
-        println!("Greeter PAM (COSMIC): {}", if p.greeter_pam_enforced { "Enforced" } else { "Standard" });
+        println!("Greeter PAM (GDM):    {}", if p.greeter_pam_enforced { "Enforced" } else { "Standard" });
         println!("Polkit PAM (GUI Elev):{}", if p.polkit_pam_enforced { "Enforced" } else { "Standard" });
         println!("Enrolled Tokens:      {}", p.registered_tokens_count);
         println!("User Verification:    {}", if p.has_user_verification { "Active (PIN/Biometric required)" } else { "Touch only" });
@@ -478,7 +478,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     }
 
     if cli.reset {
-        println!("[*] Resetting firewall and sysctl to Pop!_OS factory defaults...");
+        println!("[*] Resetting firewall and sysctl to Ubuntu / Linux factory defaults...");
         system::reset_to_defaults().map_err(|e| e)?;
         println!("[+] Reset complete.");
         return Ok(());

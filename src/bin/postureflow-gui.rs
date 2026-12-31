@@ -289,7 +289,7 @@ impl GuiApp {
             self.active_profile_id = "default".to_string();
             self.refresh_all();
             self.status_message = Some((
-                "Pop!_OS factory defaults restored successfully (UFW reset/disabled, balanced power, battery 100%).".to_string(),
+                "Ubuntu / Linux factory defaults restored successfully (UFW reset/disabled, balanced power, battery 100%).".to_string(),
                 false,
             ));
         } else {
@@ -417,7 +417,7 @@ impl eframe::App for GuiApp {
             self.status_message = None;
         }
 
-        // Top Navigation Header (COSMIC Style, fully responsive for any window size)
+        // Top Navigation Header (responsive dark desktop layout for any window size)
         egui::Panel::top("nav_header")
             .frame(
                 egui::Frame::new()
@@ -485,14 +485,14 @@ impl eframe::App for GuiApp {
 
         // Reset to Factory Defaults Modal
         if self.show_reset_confirm {
-            egui::Window::new("Reset to Pop!_OS Factory Defaults")
+            egui::Window::new("Reset to Ubuntu / Linux Factory Defaults")
                 .collapsible(false)
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
                 .show(ui.ctx(), |ui| {
                     ui.heading("⚠️ Confirm Factory Reset");
                     ui.add_space(6.0);
-                    ui.label("This will revert all system settings to unmanaged Pop!_OS defaults:");
+                    ui.label("This will revert all system settings to unmanaged Ubuntu / Linux defaults:");
                     ui.label("• Disable and reset UFW firewall (allow standard traffic)");
                     ui.label("• Remove custom sysctl optimizations and limits drop-ins");
                     ui.label("• Restore platform power profile to 'Balanced'");
@@ -1337,7 +1337,7 @@ impl GuiApp {
                 .inner_margin(16)
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui.heading("🎨 Posture-Aware Dynamic COSMIC Wallpapers & Themes");
+                        ui.heading("🎨 Posture-Aware Dynamic Ubuntu / GNOME Wallpapers & Themes");
                         if self.theme_config.enabled {
                             ui.label(RichText::new("[ACTIVE]").color(Color32::from_rgb(80, 250, 123)).strong());
                         } else {
@@ -1347,7 +1347,7 @@ impl GuiApp {
 
                     ui.label(
                         RichText::new(
-                            "Dynamically coordinates COSMIC theme accent colors and desktop wallpapers with your active posture (Amber for Home, Cyan for Work, Emerald for Dev, Crimson for Travel).",
+                            "Dynamically coordinates Ubuntu GNOME accent colors (or Yaru variants) and desktop wallpapers with your active posture (Amber for Home, Cyan for Work, Emerald for Dev, Crimson for Travel).",
                         )
                         .small()
                         .color(Color32::from_rgb(160, 170, 195)),
@@ -1355,7 +1355,7 @@ impl GuiApp {
 
                     ui.add_space(8.0);
                     ui.checkbox(&mut self.theme_config.enabled, "Enable Ambient Theme & Wallpaper Sync");
-                    ui.checkbox(&mut self.theme_config.apply_accent, "Apply COSMIC Theme Accent Color");
+                    ui.checkbox(&mut self.theme_config.apply_accent, "Apply Ubuntu / GNOME Accent Color");
                     ui.checkbox(&mut self.theme_config.apply_wallpaper, "Apply Desktop Wallpaper");
 
                     ui.add_space(8.0);
@@ -2917,7 +2917,7 @@ fn main() -> Result<(), eframe::Error> {
         Box::new(move |cc| {
             let _ = ctx_tx.send(cc.egui_ctx.clone());
 
-            // Apply refined Pop!_OS / COSMIC dark aesthetics
+            // Apply refined Ubuntu / dark desktop aesthetics
             let mut visuals = egui::Visuals::dark();
             visuals.panel_fill = Color32::from_rgb(24, 26, 34);
             visuals.window_fill = Color32::from_rgb(30, 33, 44);

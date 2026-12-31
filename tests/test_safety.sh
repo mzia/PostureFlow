@@ -42,7 +42,7 @@ fi
 # Test 3: Outgoing Egress & Name Resolution (DNS / Web)
 total=$((total + 1))
 echo -n "  [TEST 3] Verifying outgoing DNS & network routing... "
-if [ -s /etc/resolv.conf ] && (getent hosts pop.system76.com >/dev/null 2>&1 || getent hosts localhost >/dev/null 2>&1); then
+if [ -s /etc/resolv.conf ] && (getent hosts ubuntu.com >/dev/null 2>&1 || getent hosts localhost >/dev/null 2>&1); then
     echo -e "${GREEN}PASSED${NC}"
     passed=$((passed + 1))
 else

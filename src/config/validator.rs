@@ -270,16 +270,21 @@ pub fn validate_and_sanitize(mut config: ProfileConfig) -> Result<ValidationRepo
         }
     }
 
-    // 8. Validate power profile if present (and write back normalized lowercase)
+    // 8. Validate power profile if present (normalize legacy 'battery' alias to Ubuntu 'power-saver')
     if let Some(ref prof) = config.power.power_profile {
         let prof_lower = prof.trim().to_lowercase();
-        if prof_lower != "battery" && prof_lower != "balanced" && prof_lower != "performance" {
-            return Err(format!(
-                "Invalid power_profile '{}'. Expected 'battery', 'balanced', or 'performance'.",
-                prof
-            ));
-        }
-        config.power.power_profile = Some(prof_lower);
+        let normalized = match prof_lower.as_str() {
+            "power-saver" | "power_saver" | "battery" => "power-saver".to_string(),
+            "balanced" => "balanced".to_string(),
+            "performance" => "performance".to_string(),
+            _ => {
+                return Err(format!(
+                    "Invalid power_profile '{}'. Expected 'power-saver', 'balanced', or 'performance'.",
+                    prof
+                ));
+            }
+        };
+        config.power.power_profile = Some(normalized);
     }
 
     // 9. Validate CPU EPP if present
@@ -507,6 +512,21 @@ mod tests {
         assert!(res.is_ok());
 
         cfg.dns.dns_over_tls = Some("bogus".to_string());
+        assert!(validate_and_sanitize(cfg).is_err());
+    }
+
+    #[test]
+    fn test_power_profile_validation_ubuntu_and_legacy() {
+        let mut cfg = sample_config();
+        cfg.power.power_profile = Some("power-saver".to_string());
+        let res = validate_and_sanitize(cfg.clone()).unwrap();
+        assert_eq!(res.sanitized_config.power.power_profile.as_deref(), Some("power-saver"));
+
+        cfg.power.power_profile = Some("battery".to_string());
+        let res_legacy = validate_and_sanitize(cfg.clone()).unwrap();
+        assert_eq!(res_legacy.sanitized_config.power.power_profile.as_deref(), Some("power-saver"));
+
+        cfg.power.power_profile = Some("turbo-boost".to_string());
         assert!(validate_and_sanitize(cfg).is_err());
     }
 }

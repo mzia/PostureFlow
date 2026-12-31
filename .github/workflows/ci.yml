@@ -65,7 +65,7 @@ jobs:
         run: |
           bash tests/test_dbus.sh
 
-      - name: Run COSMIC Applet Integration Tests
+      - name: Run System Tray Applet Integration Tests
         run: |
           bash tests/test_applet.sh
 
